@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f3f5f2">
+    <title>Workout | Homelab</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div class="page-shell">
+      <header class="site-header">
+        <a class="brand" href="/" aria-label="Homelab Workout">
+          <span class="brand-icon" aria-hidden="true">W</span>
+          <span>homelab <strong>workout</strong></span>
+        </a>
+        <div class="user-tools" id="user-tools" hidden>
+          <span class="user-name" id="user-name"></span>
+          <button class="button button-quiet" id="logout" type="button">Sign out</button>
+        </div>
+      </header>
+
+      <main>
+        <section class="login-panel panel" id="login-panel" hidden>
+          <p class="eyebrow">Move at your own pace</p>
+          <h1>Your training,<br>your own space.</h1>
+          <p class="intro-copy">Sign in to track strength sessions, running intervals, and the equipment available at each location.</p>
+          <form id="login-form" class="login-form">
+            <label for="username">Username</label>
+            <input id="username" name="username" autocomplete="username" required>
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <p class="form-error" id="login-error" role="alert"></p>
+            <button class="button button-primary" type="submit">Sign in</button>
+          </form>
+          <p class="setup-help" id="setup-help" hidden>
+            No accounts yet. An administrator can create one with
+            <code>WORKOUT_USER_PASSWORD=&lt;secret&gt; npm run user -- add &lt;username&gt;</code>.
+          </p>
+        </section>
+
+        <section class="app-shell" id="app-shell" hidden>
+          <section class="intro">
+            <p class="eyebrow">Keep showing up</p>
+            <h1>Training log</h1>
+            <p class="intro-copy">A simple record of the work you put in, one session at a time.</p>
+          </section>
+
+          <nav class="view-tabs" aria-label="Workout sections">
+            <button class="tab-button" data-view="train" type="button" aria-pressed="true">Log a workout</button>
+            <button class="tab-button" data-view="history" type="button" aria-pressed="false">History</button>
+            <button class="tab-button" data-view="locations" type="button" aria-pressed="false">Locations &amp; gear</button>
+          </nav>
+
+          <section class="view-panel" id="train-view">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">New session</p>
+                <h2 id="form-heading">What did you work on?</h2>
+              </div>
+              <button class="button button-quiet" id="cancel-edit" type="button" hidden>Cancel edit</button>
+            </div>
+            <form id="workout-form" class="panel form-panel">
+              <div class="form-grid">
+                <label>Session type
+                  <select id="workout-type">
+                    <option value="strength">Strength</option>
+                    <option value="run">Run</option>
+                  </select>
+                </label>
+                <label>Date
+                  <input id="workout-date" type="date" required>
+                </label>
+                <label class="wide-field">Title
+                  <input id="workout-title" maxlength="100" placeholder="Optional session name">
+                </label>
+                <label class="wide-field" id="location-field">Location
+                  <select id="workout-location" required>
+                    <option value="">Choose a saved location</option>
+                  </select>
+                </label>
+              </div>
+
+              <section class="builder-section" id="strength-section">
+                <div class="builder-heading">
+                  <div>
+                    <h3>Exercises and sets</h3>
+                    <p class="form-hint">Only exercises supported by this location's equipment are listed.</p>
+                  </div>
+                  <button class="button button-secondary" id="add-exercise" type="button">Add exercise</button>
+                </div>
+                <div class="builder-list" id="exercise-list"></div>
+                <p class="empty-note" id="no-exercises" hidden>No exercises match this location yet. Update its equipment below.</p>
+              </section>
+
+              <section class="builder-section" id="run-section" hidden>
+                <div class="builder-heading">
+                  <div>
+                    <h3>Run intervals</h3>
+                    <p class="form-hint">Record distance, moving time, and recovery time for each interval.</p>
+                  </div>
+                  <button class="button button-secondary" id="add-interval" type="button">Add interval</button>
+                </div>
+                <div class="builder-list" id="interval-list"></div>
+                <p class="run-summary" id="run-summary" aria-live="polite"></p>
+              </section>
+
+              <p class="form-error" id="workout-error" role="alert"></p>
+              <div class="panel-actions">
+                <button class="button button-primary" id="save-workout" type="submit">Save workout</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="view-panel" id="history-view" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Your sessions</p>
+                <h2>Workout history</h2>
+              </div>
+              <p class="entry-count" id="workout-count"></p>
+            </div>
+            <p class="page-error" id="history-error" role="alert"></p>
+            <div class="workout-list" id="workout-list" aria-live="polite"></div>
+            <div class="empty-state" id="history-empty" hidden>
+              <span class="empty-mark" aria-hidden="true">↗</span>
+              <h3>Your first session starts here.</h3>
+              <p>Log a strength workout or run to begin your training history.</p>
+            </div>
+          </section>
+
+          <section class="view-panel" id="locations-view" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Make it yours</p>
+                <h2>Locations &amp; equipment</h2>
+              </div>
+            </div>
+            <p class="form-hint location-intro">Create a profile for home, a gym, or another training spot. Each account has its own locations and equipment.</p>
+            <form id="location-form" class="panel location-form">
+              <input id="location-id" type="hidden">
+              <label for="location-name">Location name</label>
+              <input id="location-name" maxlength="60" placeholder="Home gym" required>
+              <fieldset>
+                <legend>Equipment available</legend>
+                <div class="equipment-options" id="equipment-options"></div>
+              </fieldset>
+              <p class="form-error" id="location-error" role="alert"></p>
+              <div class="panel-actions">
+                <button class="button button-primary" id="save-location" type="submit">Add location</button>
+                <button class="button button-quiet" id="cancel-location" type="button" hidden>Cancel</button>
+              </div>
+            </form>
+            <div class="location-list" id="location-list" aria-live="polite"></div>
+          </section>
+
+          <section class="rest-dock" id="rest-dock" hidden aria-live="polite">
+            <span class="rest-label">Rest timer</span>
+            <strong id="rest-time">00:00</strong>
+            <button class="button button-quiet" id="stop-timer" type="button">Stop</button>
+          </section>
+          <p class="page-error" id="app-error" role="status"></p>
+          <p class="privacy-note">Workout logs and equipment are private to your account. Metrics and logs contain no exercise or user details.</p>
+        </section>
+      </main>
+      <footer class="site-footer">Consistency beats intensity.</footer>
+    </div>
+  </body>
+</html>
