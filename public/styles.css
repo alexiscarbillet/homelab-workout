@@ -185,6 +185,9 @@ code { overflow-wrap: anywhere; }
 .builder-heading { align-items: flex-start; margin-bottom: 14px; }
 .builder-heading .form-hint { margin: 5px 0 0; }
 .form-hint, .empty-note { margin: 0; color: #718078; font-size: .8rem; line-height: 1.5; }
+#no-location-hint { display: block; margin-top: 6px; }
+#no-location-hint[hidden] { display: none; }
+.link-button { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
 .builder-list { display: grid; gap: 13px; }
 .exercise-card, .interval-card {
   padding: 15px;

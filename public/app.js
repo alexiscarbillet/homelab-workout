@@ -133,6 +133,12 @@ function renderLocationSelect(selectedId = workoutLocation.value) {
   } else if (workoutType.value === "strength" && locations.length > 0) {
     workoutLocation.value = locations[0].id;
   }
+  renderNoLocationHint();
+}
+
+// A strength session needs a saved location; say so instead of leaving a bare required field.
+function renderNoLocationHint() {
+  document.querySelector("#no-location-hint").hidden = !(workoutType.value === "strength" && locations.length === 0);
 }
 
 function selectedEquipment() {
@@ -361,6 +367,7 @@ function renderWorkoutType() {
   runSection.hidden = isStrength;
   document.querySelector("#location-field").hidden = false;
   workoutLocation.required = isStrength;
+  renderNoLocationHint();
 }
 
 function resetWorkoutForm() {
@@ -718,3 +725,5 @@ renderWorkoutType();
 loadCurrentUser().catch((error) => {
   appError.textContent = error.message;
 });
+
+document.querySelector("#go-locations").addEventListener("click", () => selectView("locations"));
