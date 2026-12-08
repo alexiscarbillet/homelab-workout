@@ -4,52 +4,49 @@ import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createApp } from "../src/app.js";
-import { createDatabase, createLocalUser, resetLocalPassword } from "../src/database.js";
+import { createApp, createMetricsServer } from "../src/app.js";
+import { identityFromRequest, resetAuthzMetrics } from "../src/identity.js";
 
-const PASSWORD = "correct horse battery staple";
+// What Traefik's passTLSClientCert middleware sends for a personal certificate.
+const cert = (role, user) => encodeURIComponent(`Subject="OU=${role},CN=${user}"`);
+const as = (user, role = "member") => ({ "X-Forwarded-Tls-Client-Cert-Info": cert(role, user) });
 
-async function startApp(t, users = []) {
+// fetch keeps connections alive; drop them so close() returns (and the database closes) at once.
+function closeServer(server) {
+  if (!server.listening) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    server.close((error) => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
+async function listen(server, t) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => closeServer(server));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function startApp(t, env = { IDENTITY_REQUIRED: "true" }) {
   const directory = await mkdtemp(join(tmpdir(), "homelab-workout-test-"));
   const dbPath = join(directory, "workout.sqlite");
-  const database = createDatabase(dbPath);
-  for (const username of users) {
-    await createLocalUser(database, username, PASSWORD);
-  }
-  database.close();
-
-  let currentTime = new Date("2026-01-01T12:00:00.000Z");
-  const server = createApp({
-    dbPath,
-    clock: () => new Date(currentTime),
-    secureCookie: false
+  const server = createApp({ dbPath, env, clock: () => new Date("2026-01-01T12:00:00.000Z") });
+  // One hook, in order: hooks run in registration order, and Windows cannot delete an open database.
+  t.after(async () => {
+    await closeServer(server);
+    await rm(directory, { recursive: true, force: true });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  const address = server.address();
-  t.after(async () => {
-    await new Promise((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
-    });
-    await rm(directory, { recursive: true, force: true });
-  });
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    dbPath,
-    advanceTime(milliseconds) {
-      currentTime = new Date(currentTime.getTime() + milliseconds);
-    }
-  };
+  return { server, baseUrl: `http://127.0.0.1:${server.address().port}` };
 }
 
-async function request(baseUrl, path, options = {}, cookie = null) {
+async function request(baseUrl, path, options = {}, identity = {}) {
   const headers = {
     ...(options.body ? { "Content-Type": "application/json" } : {}),
+    ...identity,
     ...(options.headers ?? {})
   };
-  if (cookie) {
-    headers.Cookie = cookie;
-  }
   const response = await fetch(`${baseUrl}${path}`, { ...options, headers });
   const body = response.headers.get("content-type")?.includes("application/json")
     ? await response.json()
@@ -57,61 +54,82 @@ async function request(baseUrl, path, options = {}, cookie = null) {
   return { response, body };
 }
 
-async function signIn(baseUrl, username) {
-  const result = await request(baseUrl, "/api/login", {
-    method: "POST",
-    body: JSON.stringify({ username, password: PASSWORD })
-  });
-  assert.equal(result.response.status, 200);
-  assert.match(result.response.headers.get("set-cookie"), /HttpOnly/);
-  assert.match(result.response.headers.get("set-cookie"), /SameSite=Lax/);
-  return result.response.headers.get("set-cookie").split(";")[0];
-}
-
-async function addLocation(baseUrl, cookie, name = "Home", equipment = []) {
+async function addLocation(baseUrl, identity, name = "Home", equipment = []) {
   const result = await request(baseUrl, "/api/locations", {
     method: "POST",
     body: JSON.stringify({ name, equipment })
-  }, cookie);
+  }, identity);
   assert.equal(result.response.status, 201);
   return result.body.location;
 }
 
-test("serves the app while keeping workout data private", async (t) => {
+test("identity: parses Traefik's header, rejects devices and look-alikes", () => {
+  const env = { IDENTITY_REQUIRED: "true" };
+  const req = (value) => ({ headers: value === undefined ? {} : { "x-forwarded-tls-client-cert-info": value } });
+  assert.deepEqual(identityFromRequest(req(cert("admin", "alice")), env), { role: "admin", user: "alice" });
+  assert.equal(identityFromRequest(req(encodeURIComponent('Subject="CN=device1"')), env), null);
+  assert.equal(identityFromRequest(req(cert("root", "alice")), env), null);
+  assert.equal(identityFromRequest(req(undefined), { ...env, DEV_IDENTITY: "admin:alice" }), null);
+  assert.deepEqual(identityFromRequest(req(undefined), { DEV_IDENTITY: "member:bob" }),
+    { role: "member", user: "bob" });
+});
+
+test("serves the page to anyone but keeps workout APIs to personal certificates", async (t) => {
+  resetAuthzMetrics();
   const { baseUrl } = await startApp(t);
-  const setup = await request(baseUrl, "/api/setup");
   const page = await request(baseUrl, "/");
   const locations = await request(baseUrl, "/api/locations");
+  const device = await request(baseUrl, "/api/me", {}, {
+    "X-Forwarded-Tls-Client-Cert-Info": encodeURIComponent('Subject="CN=device1"')
+  });
+  const me = await request(baseUrl, "/api/me", {}, as("alice", "admin"));
+  const metrics = await request(baseUrl, "/metrics");
 
-  assert.deepEqual(setup.body, { accountSetupRequired: true });
   assert.equal(page.response.status, 200);
   assert.match(page.body, /Training log/);
   assert.equal(locations.response.status, 401);
+  assert.match(locations.body.error, /certificate/);
+  assert.equal(device.response.status, 401);
+  assert.equal(me.response.status, 200);
+  assert.equal(me.body.user.username, "alice");
+  assert.equal(me.body.user.role, "admin");
+  assert.match(metrics.body, /homelab_authz_denied_total\{reason="unauthenticated",action="workout\.api",user="",role=""\} 1/);
+  assert.match(metrics.body, /homelab_authz_denied_total\{reason="unauthenticated",action="me\.read",user="",role=""\} 1/);
 });
 
-test("filters exercises by each user's equipment and saves independent strength sets", async (t) => {
-  const { baseUrl } = await startApp(t, ["alex", "spouse"]);
-  const alexCookie = await signIn(baseUrl, "alex");
-  const home = await addLocation(baseUrl, alexCookie, "Home", ["dumbbell", "bench"]);
+test("password sign-in is gone", async (t) => {
+  const { baseUrl } = await startApp(t);
+  for (const [method, path] of [["GET", "/api/setup"], ["POST", "/api/login"], ["POST", "/api/logout"]]) {
+    const result = await request(baseUrl, path, { method }, as("alice"));
+    assert.equal(result.response.status, 404, `${method} ${path}`);
+  }
+  const unknown = await request(baseUrl, "/nothing-here");
+  assert.equal(unknown.response.status, 404);
+});
+
+test("filters exercises by each person's equipment and saves independent strength sets", async (t) => {
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const bob = as("bob");
+  const home = await addLocation(baseUrl, alice, "Home", ["dumbbell", "bench"]);
   const available = await request(
     baseUrl,
     `/api/exercises?locationId=${encodeURIComponent(home.id)}`,
     {},
-    alexCookie
+    alice
   );
-  const spouseCookie = await signIn(baseUrl, "spouse");
-  const spouseLocations = await request(baseUrl, "/api/locations", {}, spouseCookie);
+  const bobLocations = await request(baseUrl, "/api/locations", {}, bob);
   const foreignExercises = await request(
     baseUrl,
     `/api/exercises?locationId=${encodeURIComponent(home.id)}`,
     {},
-    spouseCookie
+    bob
   );
 
   assert.ok(available.body.exercises.some((exercise) => exercise.id === "dumbbell-row"));
   assert.ok(available.body.exercises.some((exercise) => exercise.id === "push-up"));
   assert.ok(!available.body.exercises.some((exercise) => exercise.id === "barbell-squat"));
-  assert.deepEqual(spouseLocations.body.locations, []);
+  assert.deepEqual(bobLocations.body.locations, []);
   assert.equal(foreignExercises.response.status, 404);
 
   const created = await request(baseUrl, "/api/workouts", {
@@ -130,28 +148,51 @@ test("filters exercises by each user's equipment and saves independent strength 
         ]
       }]
     })
-  }, alexCookie);
-  const spouseWorkouts = await request(baseUrl, "/api/workouts", {}, spouseCookie);
+  }, alice);
+  const bobWorkouts = await request(baseUrl, "/api/workouts", {}, bob);
 
   assert.equal(created.response.status, 201);
   assert.deepEqual(
     created.body.workout.exercises[0].sets.map((set) => [set.weightKg, set.reps, set.restSeconds]),
     [[12, 12, 45], [16, 10, 60], [20, 8, 90]]
   );
-  assert.deepEqual(spouseWorkouts.body.workouts, []);
+  assert.deepEqual(bobWorkouts.body.workouts, []);
   const privateWorkout = await request(
     baseUrl,
     `/api/workouts/${created.body.workout.id}`,
     {},
-    spouseCookie
+    bob
   );
   assert.equal(privateWorkout.response.status, 404);
 });
 
+test("isolates workouts, even from an admin certificate", async (t) => {
+  const { baseUrl } = await startApp(t);
+  const run = await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "run",
+      date: "2026-01-03",
+      intervals: [{ distanceKm: 1, activeSeconds: 300, restSeconds: 30 }]
+    })
+  }, as("bob"));
+  const admin = as("alice", "admin");
+  const list = await request(baseUrl, "/api/workouts", {}, admin);
+  const read = await request(baseUrl, `/api/workouts/${run.body.workout.id}`, {}, admin);
+  const remove = await request(baseUrl, `/api/workouts/${run.body.workout.id}`, { method: "DELETE" }, admin);
+  const stillThere = await request(baseUrl, "/api/workouts", {}, as("bob"));
+
+  assert.equal(run.response.status, 201);
+  assert.deepEqual(list.body.workouts, []);
+  assert.equal(read.response.status, 404);
+  assert.equal(remove.response.status, 404);
+  assert.equal(stillThere.body.workouts.length, 1);
+});
+
 test("rejects unavailable strength exercises and calculates run interval totals", async (t) => {
-  const { baseUrl } = await startApp(t, ["alex"]);
-  const cookie = await signIn(baseUrl, "alex");
-  const home = await addLocation(baseUrl, cookie, "Home", ["dumbbell"]);
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const home = await addLocation(baseUrl, alice, "Home", ["dumbbell"]);
   const unavailable = await request(baseUrl, "/api/workouts", {
     method: "POST",
     body: JSON.stringify({
@@ -160,7 +201,7 @@ test("rejects unavailable strength exercises and calculates run interval totals"
       locationId: home.id,
       exercises: [{ exerciseId: "barbell-squat", sets: [{ reps: 5 }] }]
     })
-  }, cookie);
+  }, alice);
   const invalidDate = await request(baseUrl, "/api/workouts", {
     method: "POST",
     body: JSON.stringify({
@@ -168,7 +209,7 @@ test("rejects unavailable strength exercises and calculates run interval totals"
       date: "2026-02-30",
       intervals: [{ distanceKm: 1, activeSeconds: 300, restSeconds: 30 }]
     })
-  }, cookie);
+  }, alice);
   const invalidLocationType = await request(baseUrl, "/api/workouts", {
     method: "POST",
     body: JSON.stringify({
@@ -177,7 +218,7 @@ test("rejects unavailable strength exercises and calculates run interval totals"
       locationId: 42,
       intervals: [{ distanceKm: 1, activeSeconds: 300, restSeconds: 30 }]
     })
-  }, cookie);
+  }, alice);
   const run = await request(baseUrl, "/api/workouts", {
     method: "POST",
     body: JSON.stringify({
@@ -189,7 +230,7 @@ test("rejects unavailable strength exercises and calculates run interval totals"
         { distanceKm: 2, activeSeconds: 700, restSeconds: 120 }
       ]
     })
-  }, cookie);
+  }, alice);
 
   assert.equal(unavailable.response.status, 400);
   assert.equal(invalidDate.response.status, 400);
@@ -204,13 +245,13 @@ test("rejects unavailable strength exercises and calculates run interval totals"
 });
 
 test("updates equipment and workout data, protects used locations from deletion", async (t) => {
-  const { baseUrl } = await startApp(t, ["alex"]);
-  const cookie = await signIn(baseUrl, "alex");
-  const home = await addLocation(baseUrl, cookie, "Home", ["dumbbell"]);
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const home = await addLocation(baseUrl, alice, "Home", ["dumbbell"]);
   const updatedLocation = await request(baseUrl, `/api/locations/${home.id}`, {
     method: "PUT",
     body: JSON.stringify({ name: "Garage gym", equipment: ["barbell", "squat rack"] })
-  }, cookie);
+  }, alice);
   const workout = await request(baseUrl, "/api/workouts", {
     method: "POST",
     body: JSON.stringify({
@@ -219,12 +260,12 @@ test("updates equipment and workout data, protects used locations from deletion"
       locationId: home.id,
       exercises: [{ exerciseId: "barbell-squat", sets: [{ weightKg: 50, reps: 5, restSeconds: 120 }] }]
     })
-  }, cookie);
+  }, alice);
   const deleteUsedLocation = await request(
     baseUrl,
     `/api/locations/${home.id}`,
     { method: "DELETE" },
-    cookie
+    alice
   );
   const updatedWorkout = await request(baseUrl, `/api/workouts/${workout.body.workout.id}`, {
     method: "PUT",
@@ -235,7 +276,7 @@ test("updates equipment and workout data, protects used locations from deletion"
       title: "Squats",
       exercises: [{ exerciseId: "barbell-squat", sets: [{ weightKg: 55, reps: 5, restSeconds: 150 }] }]
     })
-  }, cookie);
+  }, alice);
 
   assert.equal(updatedLocation.response.status, 200);
   assert.equal(updatedLocation.body.location.name, "Garage gym");
@@ -247,24 +288,27 @@ test("updates equipment and workout data, protects used locations from deletion"
   assert.equal(updatedWorkout.body.workout.exercises[0].sets[0].weightKg, 55);
 });
 
-test("password reset revokes sessions and operational endpoints expose aggregate data only", async (t) => {
-  const { baseUrl, dbPath } = await startApp(t, ["alex"]);
-  const cookie = await signIn(baseUrl, "alex");
-  const database = createDatabase(dbPath);
-  await resetLocalPassword(database, "alex", "a-new-and-unique-secret");
-  database.close();
-
-  const oldSession = await request(baseUrl, "/api/me", {}, cookie);
+test("exposes health and aggregate metrics without user labels", async (t) => {
+  const { baseUrl } = await startApp(t);
+  await addLocation(baseUrl, as("alice"), "Home", ["dumbbell"]);
   const health = await request(baseUrl, "/healthz");
   const metrics = await request(baseUrl, "/metrics");
-  const newPassword = await request(baseUrl, "/api/login", {
-    method: "POST",
-    body: JSON.stringify({ username: "alex", password: "a-new-and-unique-secret" })
-  });
 
-  assert.equal(oldSession.response.status, 401);
   assert.deepEqual(health.body, { status: "ok" });
   assert.match(metrics.body, /homelab_workout_db_up 1/);
-  assert.doesNotMatch(metrics.body, /alex|spouse/);
-  assert.equal(newPassword.response.status, 200);
+  assert.match(metrics.body, /homelab_workout_locations_total 1/);
+  assert.doesNotMatch(metrics.body, /alice|bob/);
+});
+
+test("with METRICS_PORT, /metrics is only on the metrics server", async (t) => {
+  const { server, baseUrl } = await startApp(t, { IDENTITY_REQUIRED: "true", METRICS_PORT: "9464" });
+  const metricsUrl = await listen(createMetricsServer(server), t);
+  const onApp = await request(baseUrl, "/metrics");
+  const onMetrics = await request(metricsUrl, "/metrics");
+  const otherPath = await request(metricsUrl, "/api/me", {}, as("alice"));
+
+  assert.equal(onApp.response.status, 404);
+  assert.equal(onMetrics.response.status, 200);
+  assert.match(onMetrics.body, /homelab_workout_db_up 1/);
+  assert.equal(otherPath.response.status, 404);
 });

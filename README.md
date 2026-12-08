@@ -5,8 +5,9 @@ and gym locations.
 
 ## Features
 
-- Separate local accounts; each user's locations, equipment, and workouts are
-  private to that account.
+- One private log per person, signed in by their household client certificate
+  (no passwords): each person's locations, equipment, and workouts are private
+  to them, whatever their role.
 - Maintain location-specific equipment profiles. The exercise catalogue
   filters to exercises supported by the selected location; bodyweight
   exercises are always available.
@@ -24,35 +25,19 @@ and gym locations.
 
 Requires Node.js 24 or newer. No package install is needed.
 
-Create a separate local account before signing in. Passwords must be 12-256
-characters; account creation and password resets are local CLI operations,
-not public signup routes.
+In the homelab, Traefik checks the household client certificate and passes its
+name (CN) and role (OU) to the app; `src/identity.js` (the same file in every
+homelab app) reads them only when `IDENTITY_REQUIRED=true`. A person's log is
+created on their first visit. Locally, pretend to be someone instead:
 
 ```sh
-WORKOUT_USER_PASSWORD='use-a-unique-secret-of-your-own' npm run user -- add alex
-WORKOUT_USER_PASSWORD='use-a-different-secret-of-your-own' npm run user -- add spouse
-npm start
+DEV_IDENTITY=member:alice npm start
 ```
 
 Open [http://localhost:8080](http://localhost:8080). The default database is
 `./data/workout.sqlite`; set `PORT`, `HOST`, or `DB_PATH` to override the
-server port, bind address, or database file location. In production, the
-container sets `COOKIE_SECURE=true`, so the session cookie is only sent over
-HTTPS.
-
-Reset a password and revoke that user's active sessions with:
-
-```sh
-WORKOUT_USER_PASSWORD='new-unique-secret-of-your-own' npm run user -- password alex
-```
-
-For a container deployment, run the same account command inside the app
-container so it uses the database mounted at `/data`:
-
-```sh
-WORKOUT_USER_PASSWORD='use-a-unique-secret-of-your-own' \
-  docker exec -e WORKOUT_USER_PASSWORD "$CONTAINER" node scripts/manage-user.js add alex
-```
+server port, bind address, or database file location. With `METRICS_PORT`
+set, `/metrics` is served only on that port.
 
 Run the API tests with `npm test`.
 
@@ -74,9 +59,10 @@ divided by distance.
 
 - `GET /healthz` checks service/database health; `GET /metrics` exposes
   aggregate workout and location counts plus database availability, size, WAL
-  size, and query duration. Metrics have no user or workout labels.
-- `POST /api/login`, `POST /api/logout`, and `GET /api/me` manage local
-  sessions. Workout APIs require authentication.
+  size, and query duration, plus `homelab_authz_denied_total`. Metrics have no
+  user or workout labels.
+- `GET /api/me` returns the person and role from the certificate. Workout APIs
+  answer 401 without a personal certificate.
 - `GET/POST /api/locations`, `PUT/DELETE /api/locations/:id` manage the
   signed-in user's locations and equipment.
 - `GET /api/exercises?locationId=:id` lists exercises available with the
@@ -87,8 +73,7 @@ divided by distance.
 The container runs as UID/GID `1000:1000`, listens on port `8080`, and stores
 the database under `/data`. Mount persistent storage at `/data`. Restrict
 access at the trusted network/Ingress layer and enforce the homelab's mTLS
-policy. Login failures are rate-limited per source IP in memory. Structured
-error logs omit passwords, workout details, and user identifiers. SQLite
+policy. Structured error logs omit workout details and user identifiers. SQLite
 contents are not encrypted by the app; protect storage with host encryption and
 encrypted backups.
 
