@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -6,12 +6,9 @@ import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { createDatabase, defaultDatabasePath } from "./database.js";
-import { DUMMY_PASSWORD_HASH, normalizeUsername, verifyPassword } from "./passwords.js";
+import { authzMetrics, identityFromRequest, recordDenied } from "./identity.js";
 import { EXERCISES, exercisesForEquipment } from "./exercises.js";
 
-const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_ATTEMPT_LIMIT = 8;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_EQUIPMENT = 40;
 const MAX_EXERCISES = 20;
@@ -114,54 +111,30 @@ function sendStatic(response, pathname, request) {
   return true;
 }
 
-function readCookies(request) {
-  const cookies = new Map();
-  for (const pair of (request.headers.cookie ?? "").split(";")) {
-    const separator = pair.indexOf("=");
-    if (separator > 0) {
-      cookies.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim());
-    }
+// Certificate sign-in (src/identity.js, homelab-docs app-identity.md): the person is the
+// certificate's CN. Their user row (locations, workouts) is created on the first visit.
+// Each person sees only their own workouts; the role (admin or member) changes nothing here.
+// password_hash stays from the password era (NOT NULL in existing databases): never checked.
+function userFor(database, identity, clock) {
+  database.prepare(`
+    INSERT INTO users(id, username, password_hash, created_at) VALUES (?, ?, '!certificate', ?)
+    ON CONFLICT(username) DO NOTHING
+  `).run(randomUUID(), identity.user, clock().toISOString());
+  return database.prepare("SELECT id, username FROM users WHERE username = ?")
+    .get(identity.user);
+}
+
+function requireUser(database, request, clock, env, action) {
+  const identity = identityFromRequest(request, env);
+  if (!identity) {
+    recordDenied({
+      reason: "unauthenticated",
+      action,
+      path: new URL(request.url, "http://localhost").pathname
+    });
+    throw new HttpError(401, "Open this page with your personal lab certificate.");
   }
-  return cookies;
-}
-
-function hashSessionToken(token) {
-  return createHash("sha256").update(token).digest("hex");
-}
-
-function sessionCookie(token, secureCookie) {
-  return `workout_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_MS / 1000}${secureCookie ? "; Secure" : ""}`;
-}
-
-function clearSessionCookie(secureCookie) {
-  return `workout_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secureCookie ? "; Secure" : ""}`;
-}
-
-function currentUser(database, request, clock) {
-  const token = readCookies(request).get("workout_session");
-  if (!token || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) {
-    return null;
-  }
-  const tokenHash = hashSessionToken(token);
-  const row = database.prepare(`
-    SELECT u.id, u.username
-    FROM auth_sessions s
-    JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND s.expires_at > ?
-  `).get(tokenHash, clock().toISOString());
-  if (!row) {
-    database.prepare("DELETE FROM auth_sessions WHERE token_hash = ?").run(tokenHash);
-    return null;
-  }
-  return row;
-}
-
-function requireUser(database, request, clock) {
-  const user = currentUser(database, request, clock);
-  if (!user) {
-    throw new HttpError(401, "Please sign in to continue.");
-  }
-  return user;
+  return { ...userFor(database, identity, clock), role: identity.role };
 }
 
 function readJson(request) {
@@ -614,7 +587,7 @@ function metricsText(database, dbPath) {
     "# TYPE homelab_workout_db_query_duration_seconds gauge",
     `homelab_workout_db_query_duration_seconds ${queryDuration}`,
     ""
-  ].join("\n");
+  ].join("\n") + authzMetrics();
 }
 
 function sendMetrics(response, database, dbPath) {
@@ -626,38 +599,30 @@ function sendMetrics(response, database, dbPath) {
   response.end(metricsText(database, dbPath));
 }
 
-function checkLoginAttempts(attempts, key, now) {
-  const entry = attempts.get(key);
-  if (entry && now - entry.startedAt >= LOGIN_WINDOW_MS) {
-    attempts.delete(key);
-    return;
-  }
-  if (entry && entry.count >= LOGIN_ATTEMPT_LIMIT) {
-    throw new HttpError(429, "Too many sign-in attempts. Try again later.");
-  }
-}
-
-function updateLoginAttempts(attempts, key, now, succeeded) {
-  const entry = attempts.get(key);
-  if (succeeded) {
-    attempts.delete(key);
-  } else if (!entry || now - entry.startedAt >= LOGIN_WINDOW_MS) {
-    attempts.set(key, { startedAt: now, count: 1 });
-  } else {
-    entry.count += 1;
-  }
+// Only Prometheus metrics, on their own port (METRICS_PORT) so the user port can stay reachable
+// from Traefik only.
+export function createMetricsServer(app) {
+  return createServer((request, response) => {
+    const { pathname } = new URL(request.url, "http://localhost");
+    try {
+      if (request.method === "GET" && pathname === "/metrics") {
+        return sendMetrics(response, app.database, app.dbPath);
+      }
+      return sendJson(response, 404, { error: "Not found." });
+    } catch (error) {
+      logError("metrics_failed", error, request);
+      return sendJson(response, 500, { error: "Internal server error." });
+    }
+  });
 }
 
 export function createApp({
   dbPath = defaultDatabasePath(),
-  clock = () => new Date(),
-  secureCookie = process.env.COOKIE_SECURE === "true" ||
-    (process.env.COOKIE_SECURE !== "false" && process.env.NODE_ENV === "production")
+  env = process.env,
+  clock = () => new Date()
 } = {}) {
   const database = createDatabase(dbPath);
-  const loginAttempts = new Map();
-  database.prepare("DELETE FROM auth_sessions WHERE expires_at <= ?")
-    .run(clock().toISOString());
+  const separateMetrics = Boolean(env.METRICS_PORT);
 
   const server = createServer(async (request, response) => {
     try {
@@ -668,63 +633,24 @@ export function createApp({
         database.prepare("SELECT 1").get();
         return sendJson(response, 200, { status: "ok" });
       }
-      if (request.method === "GET" && pathname === "/metrics") {
+      if (request.method === "GET" && pathname === "/metrics" && !separateMetrics) {
         return sendMetrics(response, database, dbPath);
       }
-      if (request.method === "GET" && pathname === "/api/setup") {
-        const users = database.prepare("SELECT COUNT(*) AS count FROM users").get().count;
-        return sendJson(response, 200, { accountSetupRequired: users === 0 });
-      }
-      if (request.method === "POST" && pathname === "/api/login") {
-        const key = request.socket.remoteAddress ?? "unknown";
-        const now = clock().getTime();
-        checkLoginAttempts(loginAttempts, key, now);
-        const payload = await readJson(request);
-        const username = normalizeUsername(payload?.username);
-        const password = typeof payload?.password === "string" &&
-          payload.password.length <= 256 ? payload.password : "";
-        const user = username
-          ? database.prepare("SELECT id, username, password_hash FROM users WHERE username = ?").get(username)
-          : null;
-        const valid = await verifyPassword(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
-        if (!user || !valid) {
-          updateLoginAttempts(loginAttempts, key, now, false);
-          throw new HttpError(401, "Username or password is incorrect.");
-        }
-        updateLoginAttempts(loginAttempts, key, now, true);
-        const token = randomBytes(32).toString("base64url");
-        const timestamp = clock();
-        database.prepare(`
-          INSERT INTO auth_sessions(token_hash, user_id, created_at, expires_at)
-          VALUES (?, ?, ?, ?)
-        `).run(
-          hashSessionToken(token), user.id, timestamp.toISOString(),
-          new Date(timestamp.getTime() + SESSION_MS).toISOString()
-        );
+      if (request.method === "GET" && pathname === "/api/me") {
+        const user = requireUser(database, request, clock, env, "me.read");
         return sendJson(response, 200, {
-          user: { id: user.id, username: user.username }
-        }, { "Set-Cookie": sessionCookie(token, secureCookie) });
-      }
-      if (request.method === "POST" && pathname === "/api/logout") {
-        const token = readCookies(request).get("workout_session");
-        if (token) {
-          database.prepare("DELETE FROM auth_sessions WHERE token_hash = ?")
-            .run(hashSessionToken(token));
-        }
-        return sendJson(response, 200, { loggedOut: true }, {
-          "Set-Cookie": clearSessionCookie(secureCookie)
+          user: { id: user.id, username: user.username, role: user.role }
         });
       }
       if (request.method === "GET" && sendStatic(response, pathname, request)) {
         return;
       }
 
-      const user = requireUser(database, request, clock);
-      if (request.method === "GET" && pathname === "/api/me") {
-        return sendJson(response, 200, {
-          user: { id: user.id, username: user.username }
-        });
+      // Unknown paths answer 404 without asking for a certificate.
+      if (!pathname.startsWith("/api/")) {
+        return sendJson(response, 404, { error: "Not found." });
       }
+      const user = requireUser(database, request, clock, env, "workout.api");
       if (request.method === "GET" && pathname === "/api/locations") {
         return sendJson(response, 200, { locations: listLocations(database, user.id) });
       }
@@ -863,6 +789,8 @@ export function createApp({
       return sendJson(response, 500, { error: "An unexpected error occurred." });
     }
   });
+  server.database = database;
+  server.dbPath = dbPath;
   server.on("close", () => database.close());
   return server;
 }
