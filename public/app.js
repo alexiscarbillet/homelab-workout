@@ -251,10 +251,22 @@ function makeExerciseCard(exerciseId = "", sets = [{ reps: 8, restSeconds: 90 }]
     missing.selected = true;
     select.append(missing);
   }
+  const groups = new Map();
   for (const exercise of availableExercises) {
-    const option = makeElement("option", "", `${exercise.name} · ${exercise.category}`);
-    option.value = exercise.id;
-    select.append(option);
+    if (!groups.has(exercise.category)) {
+      groups.set(exercise.category, []);
+    }
+    groups.get(exercise.category).push(exercise);
+  }
+  for (const [category, items] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const group = makeElement("optgroup");
+    group.label = category;
+    for (const exercise of [...items].sort((a, b) => a.name.localeCompare(b.name))) {
+      const option = makeElement("option", "", exercise.name);
+      option.value = exercise.id;
+      group.append(option);
+    }
+    select.append(group);
   }
   if (exerciseId) {
     select.value = exerciseId;

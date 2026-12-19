@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createApp, createMetricsServer } from "../src/app.js";
+import { EXERCISES, exercisesForEquipment } from "../src/exercises.js";
 import { identityFromRequest, resetAuthzMetrics } from "../src/identity.js";
 
 // What Traefik's passTLSClientCert middleware sends for a personal certificate.
@@ -325,4 +326,39 @@ test("the page can be installed: its icon, manifest and images resolve", async (
     assert.match(response.headers.get("content-type"), /^(image\/|application\/manifest\+json)/, path);
     await response.arrayBuffer();
   }
+});
+
+test("exercise catalogue has unique IDs, valid equipment and preserves existing entries", () => {
+  const allowed = new Set([
+    "bodyweight", "barbell", "bench", "dumbbell", "kettlebell",
+    "pull-up bar", "resistance band", "rowing machine", "squat rack", "treadmill"
+  ]);
+  const ids = new Set();
+  for (const exercise of EXERCISES) {
+    assert.match(exercise.id, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, exercise.id);
+    assert.equal(ids.has(exercise.id), false, `duplicate exercise id: ${exercise.id}`);
+    ids.add(exercise.id);
+    assert.ok(exercise.name.trim().length > 0, exercise.id);
+    assert.ok(exercise.category.trim().length > 0, exercise.id);
+    assert.ok(Array.isArray(exercise.equipment) && exercise.equipment.length > 0, exercise.id);
+    for (const eq of exercise.equipment) {
+      assert.ok(allowed.has(eq), `unsupported equipment ${eq} on ${exercise.id}`);
+    }
+  }
+
+  for (const originalId of [
+    "push-up", "plank", "bodyweight-squat", "pull-up", "goblet-squat",
+    "dumbbell-row", "dumbbell-bench-press", "dumbbell-overhead-press",
+    "barbell-squat", "barbell-deadlift", "barbell-bench-press", "barbell-overhead-press"
+  ]) {
+    assert.ok(ids.has(originalId), `missing original exercise id: ${originalId}`);
+  }
+
+  const dumbbellOnly = new Set(exercisesForEquipment(["dumbbell"]).map((e) => e.id));
+  assert.ok(dumbbellOnly.has("dumbbell-bicep-curl"));
+  assert.ok(dumbbellOnly.has("dumbbell-floor-press"));
+  assert.ok(dumbbellOnly.has("dumbbell-bent-over-row"));
+  assert.ok(!dumbbellOnly.has("dumbbell-bench-press"));
+  assert.ok(exercisesForEquipment(["kettlebell"]).some((e) => e.id === "kettlebell-swing"));
+  assert.ok(exercisesForEquipment(["resistance band"]).some((e) => e.id === "band-pull-apart"));
 });

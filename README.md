@@ -43,12 +43,13 @@ Run the API tests with `npm test`.
 
 ## Exercise catalogue and logging
 
-The initial catalogue includes bodyweight movements plus selected dumbbell and
-barbell exercises. Supported equipment profile values are: `barbell`, `bench`,
-`dumbbell`, `kettlebell`, `pull-up bar`, `resistance band`, `rowing machine`,
-`squat rack`, and `treadmill`. Bodyweight is available at every location.
-Equipment profile values are selected in the UI and may also be sent as an
-array to the locations API.
+The catalogue covers bodyweight, dumbbell (with and without a bench), kettlebell,
+barbell, pull-up bar, resistance band, rowing machine, and treadmill exercises
+grouped by muscle group / category. Supported equipment profile values are:
+`barbell`, `bench`, `dumbbell`, `kettlebell`, `pull-up bar`, `resistance band`,
+`rowing machine`, `squat rack`, and `treadmill`. Bodyweight is available at
+every location. Equipment profile values are selected in the UI and may also be
+sent as an array to the locations API.
 
 Strength set weights use kilograms; leave weight blank for a bodyweight set.
 Each set can have its own repetitions and rest seconds. Run interval summaries
