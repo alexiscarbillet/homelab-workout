@@ -47,6 +47,8 @@
 
           <nav class="view-tabs" aria-label="Workout sections">
             <button class="tab-button" data-view="train" type="button" aria-pressed="true">Log a workout</button>
+            <button class="tab-button" data-view="programs" type="button" aria-pressed="false">Programs</button>
+            <button class="tab-button" data-view="exercises" type="button" aria-pressed="false">Exercises</button>
             <button class="tab-button" data-view="history" type="button" aria-pressed="false">History</button>
             <button class="tab-button" data-view="locations" type="button" aria-pressed="false">Locations &amp; gear</button>
           </nav>
@@ -54,7 +56,7 @@
           <section class="view-panel" id="train-view">
             <div class="section-heading">
               <div>
-                <p class="eyebrow">New session</p>
+                <p class="eyebrow" id="form-eyebrow">New session</p>
                 <h2 id="form-heading">What did you work on?</h2>
               </div>
               <button class="button button-quiet" id="cancel-edit" type="button" hidden>Cancel edit</button>
@@ -67,10 +69,10 @@
                     <option value="run">Run</option>
                   </select>
                 </label>
-                <label>Date
+                <label id="date-field">Date
                   <input id="workout-date" type="date" required>
                 </label>
-                <label class="wide-field">Title
+                <label class="wide-field"><span id="title-label">Title</span>
                   <input id="workout-title" maxlength="100" placeholder="Optional session name">
                 </label>
                 <label class="wide-field" id="location-field">Location
@@ -107,9 +109,73 @@
 
               <p class="form-error" id="workout-error" role="alert"></p>
               <div class="panel-actions">
+                <button class="button button-quiet" id="save-as-program" type="button" title="Keep this session to log it again in one tap">Save as program</button>
                 <button class="button button-primary" id="save-workout" type="submit">Save workout</button>
               </div>
             </form>
+          </section>
+
+          <section class="view-panel" id="programs-view" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Your routines</p>
+                <h2>Programs</h2>
+              </div>
+              <button class="button button-primary" id="new-program" type="button">New program</button>
+            </div>
+            <p class="form-hint section-intro">Save a session you repeat once, with its exercises and sets. On the days you do it, mark it done: it is logged with those sets. Use "Adjust and log" when a day differed.</p>
+            <p class="page-error" id="programs-error" role="alert"></p>
+            <div class="program-list" id="program-list" aria-live="polite"></div>
+            <div class="empty-state" id="programs-empty" hidden>
+              <span class="empty-mark" aria-hidden="true">↻</span>
+              <h3>No program yet.</h3>
+              <p>Create one here, or fill in a workout and choose "Save as program".</p>
+            </div>
+          </section>
+
+          <section class="view-panel" id="exercises-view" hidden>
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Find something new</p>
+                <h2>Exercises</h2>
+              </div>
+              <p class="entry-count" id="exercise-count" aria-live="polite"></p>
+            </div>
+            <div class="explore-layout">
+              <aside class="explore-map panel">
+                <div id="explore-map"></div>
+                <p class="map-legend" aria-hidden="true">
+                  <span class="legend-swatch swatch-primary"></span>main
+                  <span class="legend-swatch swatch-secondary"></span>also worked
+                  <span class="legend-swatch swatch-selected"></span>filter
+                </p>
+                <p class="form-hint map-caption" id="map-caption">Click a muscle to see the exercises that work it.</p>
+              </aside>
+              <div class="explore-results">
+                <div class="explore-filters panel">
+                  <label class="wide-field">Search
+                    <input id="exercise-search" type="search" placeholder="Name, e.g. row, squat, plank" autocomplete="off">
+                  </label>
+                  <label>Muscle group
+                    <select id="muscle-filter"><option value="">Any muscle</option></select>
+                  </label>
+                  <label>Equipment
+                    <select id="equipment-filter"><option value="">Any equipment</option></select>
+                  </label>
+                  <label class="check-field"><input id="untried-filter" type="checkbox"> Not tried yet</label>
+                  <div class="filter-actions">
+                    <button class="button button-quiet" id="clear-filters" type="button">Clear</button>
+                    <button class="button button-secondary" id="surprise-me" type="button">Surprise me</button>
+                  </div>
+                </div>
+                <div class="exercise-results" id="exercise-results"></div>
+                <div class="empty-state" id="exercises-empty" hidden>
+                  <h3>No exercise matches.</h3>
+                  <p>Remove a filter or try another word.</p>
+                </div>
+                <button class="button button-quiet show-more" id="show-more" type="button" hidden>Show more</button>
+              </div>
+            </div>
           </section>
 
           <section class="view-panel" id="history-view" hidden>
@@ -120,6 +186,15 @@
               </div>
               <p class="entry-count" id="workout-count"></p>
             </div>
+            <section class="week-panel panel" id="week-panel" hidden>
+              <div id="week-map"></div>
+              <div>
+                <h3>Muscles this week</h3>
+                <p class="form-hint">Strength sets of the last 7 days: the stronger the green, the more sets (a muscle that only helps counts half).</p>
+                <ol class="week-list" id="week-list"></ol>
+                <p class="form-hint" id="week-rested"></p>
+              </div>
+            </section>
             <p class="page-error" id="history-error" role="alert"></p>
             <div class="workout-list" id="workout-list" aria-live="polite"></div>
             <div class="empty-state" id="history-empty" hidden>

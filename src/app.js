@@ -7,13 +7,14 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { createDatabase, defaultDatabasePath } from "./database.js";
 import { authzMetrics, identityFromRequest, recordDenied } from "./identity.js";
-import { EXERCISES, exercisesForEquipment } from "./exercises.js";
+import { EXERCISES, MUSCLES, exercisesForEquipment } from "./exercises.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_EQUIPMENT = 40;
 const MAX_EXERCISES = 20;
 const MAX_SETS = 40;
 const MAX_INTERVALS = 100;
+const MAX_PROGRAMS = 100;
 const EQUIPMENT_OPTIONS = new Set([
   "barbell", "bench", "dumbbell", "kettlebell", "pull-up bar",
   "resistance band", "rowing machine", "squat rack", "treadmill"
@@ -23,6 +24,7 @@ const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../public")
 const STATIC_FILES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/body-map.js", ["body-map.js", "text/javascript; charset=utf-8"]],
   ["/styles.css", ["styles.css", "text/css; charset=utf-8"]],
   ["/favicon.svg", ["favicon.svg", "image/svg+xml"]],
   ["/icon-192.png", ["icon-192.png", "image/png"]],
@@ -286,7 +288,9 @@ function listLocations(database, userId) {
   `).all(userId).map((row) => readLocation(database, row));
 }
 
-function normalizeWorkout(database, userId, payload) {
+// A workout, or a program (program: true): a program has no date, and a strength program may have
+// no location (its exercises are then only checked to exist; logging it needs a location).
+function normalizeSession(database, userId, payload, { program = false } = {}) {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new HttpError(400, "A JSON object is required.");
   }
@@ -294,7 +298,7 @@ function normalizeWorkout(database, userId, payload) {
     throw new HttpError(400, "Workout type must be strength or run.");
   }
   const type = payload.type;
-  const date = validateDate(payload.date);
+  const date = program ? null : validateDate(payload.date);
   const title = typeof payload.title === "string" && payload.title.trim()
     ? payload.title.trim()
     : type === "strength" ? "Strength session" : "Run";
@@ -318,7 +322,7 @@ function normalizeWorkout(database, userId, payload) {
       throw new HttpError(400, "Choose one of your saved locations.");
     }
   }
-  if (type === "strength" && !location) {
+  if (type === "strength" && !location && !program) {
     throw new HttpError(400, "Strength sessions need a saved location.");
   }
 
@@ -327,9 +331,9 @@ function normalizeWorkout(database, userId, payload) {
         payload.exercises.length > MAX_EXERCISES) {
       throw new HttpError(400, `Add between 1 and ${MAX_EXERCISES} exercises.`);
     }
-    const availableIds = new Set(exercisesForEquipment(
-      equipmentAtLocation(database, userId, location.id)
-    ).map((exercise) => exercise.id));
+    const availableIds = new Set((location
+      ? exercisesForEquipment(equipmentAtLocation(database, userId, location.id))
+      : EXERCISES).map((exercise) => exercise.id));
     const exercises = payload.exercises.map((exercise, position) => {
       if (!exercise || typeof exercise !== "object" || !EXERCISE_BY_ID.has(exercise.exerciseId)) {
         throw new HttpError(400, "Choose a listed exercise.");
@@ -365,7 +369,7 @@ function normalizeWorkout(database, userId, payload) {
       });
       return { exerciseId: exercise.exerciseId, position, sets };
     });
-    return { type, date, title, locationId: location.id, exercises, intervals: [] };
+    return { type, date, title, locationId: location?.id ?? null, exercises, intervals: [] };
   }
 
   if (!Array.isArray(payload.intervals) || payload.intervals.length < 1 ||
@@ -394,6 +398,103 @@ function normalizeWorkout(database, userId, payload) {
     return { distanceKm, activeSeconds, restSeconds };
   });
   return { type, date, title, locationId: location?.id ?? null, exercises: [], intervals };
+}
+
+function normalizeWorkout(database, userId, payload) {
+  return normalizeSession(database, userId, payload);
+}
+
+function normalizeProgram(database, userId, payload) {
+  const name = typeof payload?.name === "string" ? payload.name.trim() : "";
+  if (name.length < 1 || name.length > 100) {
+    throw new HttpError(400, "Give the program a name of 1 to 100 characters.");
+  }
+  const session = normalizeSession(database, userId, { ...payload, title: name }, { program: true });
+  return {
+    name,
+    type: session.type,
+    locationId: session.locationId,
+    exercises: session.exercises.map(({ exerciseId, sets }) => ({ exerciseId, sets })),
+    intervals: session.intervals
+  };
+}
+
+// Muscles a list of exercises works: primary wins over secondary.
+function musclesWorked(exerciseIds) {
+  const primary = new Set();
+  const secondary = new Set();
+  for (const id of exerciseIds) {
+    const exercise = EXERCISE_BY_ID.get(id);
+    exercise?.primaryMuscles.forEach((muscle) => primary.add(muscle));
+    exercise?.secondaryMuscles.forEach((muscle) => secondary.add(muscle));
+  }
+  return {
+    primary: MUSCLES.filter((muscle) => primary.has(muscle)),
+    secondary: MUSCLES.filter((muscle) => secondary.has(muscle) && !primary.has(muscle))
+  };
+}
+
+const PROGRAM_COLUMNS = `
+  p.id, p.name, p.type, p.location_id, l.name AS location_name, p.definition,
+  p.created_at, p.updated_at,
+  (SELECT MAX(w.date) FROM workouts w WHERE w.program_id = p.id AND w.user_id = p.user_id) AS last_done,
+  (SELECT COUNT(*) FROM workouts w WHERE w.program_id = p.id AND w.user_id = p.user_id) AS times_done
+`;
+
+function readProgram(row) {
+  const definition = JSON.parse(row.definition);
+  const exercises = (definition.exercises ?? []).map((exercise) => ({
+    exerciseId: exercise.exerciseId,
+    name: EXERCISE_BY_ID.get(exercise.exerciseId)?.name ?? "Unknown exercise",
+    sets: exercise.sets
+  }));
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    location: row.location_id ? { id: row.location_id, name: row.location_name } : null,
+    exercises,
+    intervals: definition.intervals ?? [],
+    muscles: musclesWorked(exercises.map((exercise) => exercise.exerciseId)),
+    lastDone: row.last_done ?? null,
+    timesDone: row.times_done,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function programRow(database, userId, programId) {
+  return database.prepare(`
+    SELECT ${PROGRAM_COLUMNS}
+    FROM programs p
+    LEFT JOIN locations l ON l.id = p.location_id AND l.user_id = p.user_id
+    WHERE p.id = ? AND p.user_id = ?
+  `).get(programId, userId) ?? null;
+}
+
+function listPrograms(database, userId) {
+  return database.prepare(`
+    SELECT ${PROGRAM_COLUMNS}
+    FROM programs p
+    LEFT JOIN locations l ON l.id = p.location_id AND l.user_id = p.user_id
+    WHERE p.user_id = ?
+    ORDER BY p.name COLLATE NOCASE
+  `).all(userId).map(readProgram);
+}
+
+// How often and when each exercise was last logged, for "not tried yet" in the catalogue.
+function exerciseUsage(database, userId) {
+  const usage = {};
+  for (const row of database.prepare(`
+    SELECT we.exercise_key AS id, COUNT(DISTINCT w.id) AS count, MAX(w.date) AS last_date
+    FROM workout_exercises we
+    JOIN workouts w ON w.id = we.workout_id
+    WHERE w.user_id = ?
+    GROUP BY we.exercise_key
+  `).all(userId)) {
+    usage[row.id] = { count: row.count, lastDate: row.last_date };
+  }
+  return usage;
 }
 
 function readWorkout(database, row) {
@@ -434,6 +535,7 @@ function readWorkout(database, row) {
     date: row.date,
     title: row.title,
     location: row.location_id ? { id: row.location_id, name: row.location_name } : null,
+    programId: row.program_id ?? null,
     exercises,
     intervals,
     totals: {
@@ -449,7 +551,7 @@ function readWorkout(database, row) {
 
 function findWorkout(database, userId, workoutId) {
   const row = database.prepare(`
-    SELECT w.id, w.type, w.date, w.title, w.location_id,
+    SELECT w.id, w.type, w.date, w.title, w.location_id, w.program_id,
       l.name AS location_name, w.created_at, w.updated_at
     FROM workouts w
     LEFT JOIN locations l ON l.id = w.location_id AND l.user_id = w.user_id
@@ -460,7 +562,7 @@ function findWorkout(database, userId, workoutId) {
 
 function listWorkouts(database, userId) {
   return database.prepare(`
-    SELECT w.id, w.type, w.date, w.title, w.location_id,
+    SELECT w.id, w.type, w.date, w.title, w.location_id, w.program_id,
       l.name AS location_name, w.created_at, w.updated_at
     FROM workouts w
     LEFT JOIN locations l ON l.id = w.location_id AND l.user_id = w.user_id
@@ -472,11 +574,11 @@ function listWorkouts(database, userId) {
 
 function insertWorkout(database, userId, workout, workoutId, timestamp) {
   database.prepare(`
-    INSERT INTO workouts(id, user_id, location_id, type, date, title, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO workouts(id, user_id, location_id, type, date, title, program_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     workoutId, userId, workout.locationId, workout.type,
-    workout.date, workout.title, timestamp, timestamp
+    workout.date, workout.title, workout.programId ?? null, timestamp, timestamp
   );
   const insertExercise = database.prepare(`
     INSERT INTO workout_exercises(id, workout_id, exercise_key, position)
@@ -565,6 +667,7 @@ function metricsText(database, dbPath) {
     FROM workouts
   `).get();
   const locations = database.prepare("SELECT COUNT(*) AS count FROM locations").get().count;
+  const programs = database.prepare("SELECT COUNT(*) AS count FROM programs").get().count;
   const dbSize = dbPath === ":memory:" ? 0 : fileSizeOrZero(resolve(dbPath));
   const walSize = dbPath === ":memory:" ? 0 : fileSizeOrZero(resolve(`${dbPath}-wal`));
   return [
@@ -580,6 +683,9 @@ function metricsText(database, dbPath) {
     "# HELP homelab_workout_locations_total Number of saved workout locations.",
     "# TYPE homelab_workout_locations_total gauge",
     `homelab_workout_locations_total ${locations}`,
+    "# HELP homelab_workout_programs_total Number of saved workout programs.",
+    "# TYPE homelab_workout_programs_total gauge",
+    `homelab_workout_programs_total ${programs}`,
     "# HELP homelab_workout_db_up Whether the workout database is responding.",
     "# TYPE homelab_workout_db_up gauge",
     "homelab_workout_db_up 1",
@@ -731,6 +837,14 @@ export function createApp({
         return sendNoContent(response);
       }
 
+      if (request.method === "GET" && pathname === "/api/exercises" && url.searchParams.get("all") === "true") {
+        return sendJson(response, 200, {
+          exercises: EXERCISES,
+          muscles: MUSCLES,
+          equipment: ["bodyweight", ...EQUIPMENT_OPTIONS],
+          usage: exerciseUsage(database, user.id)
+        });
+      }
       if (request.method === "GET" && pathname === "/api/exercises") {
         const locationIdValue = url.searchParams.get("locationId");
         let equipment = [];
@@ -742,11 +856,101 @@ export function createApp({
         }
         return sendJson(response, 200, { exercises: exercisesForEquipment(equipment) });
       }
+      if (request.method === "GET" && pathname === "/api/programs") {
+        return sendJson(response, 200, { programs: listPrograms(database, user.id) });
+      }
+      if (request.method === "POST" && pathname === "/api/programs") {
+        const program = normalizeProgram(database, user.id, await readJson(request));
+        const count = database.prepare("SELECT COUNT(*) AS count FROM programs WHERE user_id = ?").get(user.id).count;
+        if (count >= MAX_PROGRAMS) {
+          throw new HttpError(409, `You can keep up to ${MAX_PROGRAMS} programs. Delete one first.`);
+        }
+        if (database.prepare("SELECT 1 FROM programs WHERE user_id = ? AND name = ?").get(user.id, program.name)) {
+          throw new HttpError(409, "A program with that name already exists.");
+        }
+        const id = randomUUID();
+        const timestamp = clock().toISOString();
+        database.prepare(`
+          INSERT INTO programs(id, user_id, name, type, location_id, definition, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, user.id, program.name, program.type, program.locationId,
+          JSON.stringify({ exercises: program.exercises, intervals: program.intervals }), timestamp, timestamp);
+        return sendJson(response, 201, { program: readProgram(programRow(database, user.id, id)) });
+      }
+      const logProgramId = routeId(pathname, /^\/api\/programs\/([^/]+)\/log$/);
+      if (logProgramId && request.method === "POST") {
+        const row = programRow(database, user.id, logProgramId);
+        if (!row) {
+          throw new HttpError(404, "Program not found.");
+        }
+        const body = await readJson(request);
+        const definition = JSON.parse(row.definition);
+        // The same checks as a workout typed by hand: the location may have lost equipment since.
+        const workout = normalizeWorkout(database, user.id, {
+          type: row.type,
+          date: body?.date,
+          title: row.name,
+          locationId: body?.locationId !== undefined ? body.locationId : row.location_id,
+          exercises: definition.exercises,
+          intervals: definition.intervals
+        });
+        workout.programId = row.id;
+        const workoutId = randomUUID();
+        withTransaction(database, () => {
+          insertWorkout(database, user.id, workout, workoutId, clock().toISOString());
+        });
+        return sendJson(response, 201, { workout: findWorkout(database, user.id, workoutId) });
+      }
+      const programId = routeId(pathname, /^\/api\/programs\/([^/]+)$/);
+      if (programId && request.method === "GET") {
+        const row = programRow(database, user.id, programId);
+        if (!row) {
+          throw new HttpError(404, "Program not found.");
+        }
+        return sendJson(response, 200, { program: readProgram(row) });
+      }
+      if (programId && request.method === "PUT") {
+        if (!programRow(database, user.id, programId)) {
+          throw new HttpError(404, "Program not found.");
+        }
+        const program = normalizeProgram(database, user.id, await readJson(request));
+        if (database.prepare("SELECT 1 FROM programs WHERE user_id = ? AND name = ? AND id != ?")
+          .get(user.id, program.name, programId)) {
+          throw new HttpError(409, "A program with that name already exists.");
+        }
+        database.prepare(`
+          UPDATE programs SET name = ?, type = ?, location_id = ?, definition = ?, updated_at = ?
+          WHERE id = ? AND user_id = ?
+        `).run(program.name, program.type, program.locationId,
+          JSON.stringify({ exercises: program.exercises, intervals: program.intervals }),
+          clock().toISOString(), programId, user.id);
+        return sendJson(response, 200, { program: readProgram(programRow(database, user.id, programId)) });
+      }
+      if (programId && request.method === "DELETE") {
+        const deleted = withTransaction(database, () => {
+          // The workouts logged from it stay, as ordinary workouts.
+          database.prepare("UPDATE workouts SET program_id = NULL WHERE program_id = ? AND user_id = ?")
+            .run(programId, user.id);
+          return database.prepare("DELETE FROM programs WHERE id = ? AND user_id = ?").run(programId, user.id).changes;
+        });
+        if (deleted === 0) {
+          throw new HttpError(404, "Program not found.");
+        }
+        return sendNoContent(response);
+      }
       if (request.method === "GET" && pathname === "/api/workouts") {
         return sendJson(response, 200, { workouts: listWorkouts(database, user.id) });
       }
       if (request.method === "POST" && pathname === "/api/workouts") {
-        const workout = normalizeWorkout(database, user.id, await readJson(request));
+        const payload = await readJson(request);
+        const workout = normalizeWorkout(database, user.id, payload);
+        // Logged from a program after adjusting it: it still counts as done for that program.
+        if (payload.programId !== undefined && payload.programId !== null) {
+          if (typeof payload.programId !== "string" || !programRow(database, user.id, payload.programId)) {
+            throw new HttpError(400, "That program does not exist.");
+          }
+          workout.programId = payload.programId;
+        }
         const workoutId = randomUUID();
         const timestamp = clock().toISOString();
         withTransaction(database, () => {

@@ -89,7 +89,23 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
       rest_seconds INTEGER NOT NULL CHECK(rest_seconds >= 0)
     ) STRICT;
 
+    -- A program is a saved session (strength exercises with their sets, or run intervals) that is
+    -- logged as a workout in one step. Its content is the same JSON a workout is sent with, checked
+    -- by the same validation; the location is optional (choose one when logging).
+    CREATE TABLE IF NOT EXISTS programs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL COLLATE NOCASE CHECK(length(name) BETWEEN 1 AND 100),
+      type TEXT NOT NULL CHECK(type IN ('strength', 'run')),
+      location_id TEXT REFERENCES locations(id) ON DELETE SET NULL,
+      definition TEXT NOT NULL CHECK(json_valid(definition)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(user_id, name)
+    ) STRICT;
+
     CREATE INDEX IF NOT EXISTS locations_owner_idx ON locations(user_id, name);
+    CREATE INDEX IF NOT EXISTS programs_owner_idx ON programs(user_id, name);
     CREATE INDEX IF NOT EXISTS equipment_location_idx
       ON location_equipment(location_id, name);
     CREATE INDEX IF NOT EXISTS workouts_owner_date_idx
@@ -101,5 +117,11 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     CREATE INDEX IF NOT EXISTS run_intervals_order_idx
       ON run_intervals(workout_id, interval_number);
   `);
+  // Workouts logged from a program remember it (last done, times done). Added 2026-12-20.
+  const workoutColumns = database.prepare("PRAGMA table_info(workouts)").all().map((column) => column.name);
+  if (!workoutColumns.includes("program_id")) {
+    database.exec("ALTER TABLE workouts ADD COLUMN program_id TEXT");
+  }
+  database.exec("CREATE INDEX IF NOT EXISTS workouts_program_idx ON workouts(program_id, date DESC)");
   return database;
 }

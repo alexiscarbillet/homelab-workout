@@ -219,6 +219,7 @@ code { overflow-wrap: anywhere; }
 .interval-row { display: grid; grid-template-columns: repeat(3, 1fr) auto; align-items: end; gap: 9px; }
 .run-summary { margin: 14px 0 0; color: light-dark(#486451, #b0ceb9); font-size: .85rem; font-weight: 700; }
 .form-error, .page-error { min-height: 1.1em; margin: 10px 0 0; color: light-dark(#a13d32, #fea89a); font-size: .82rem; }
+.page-error.is-ok { color: light-dark(#2c6e48, #9bd3b2); }
 .panel-actions { justify-content: flex-end; margin-top: 18px; }
 .entry-count { margin: 0; color: light-dark(#5d6861, #abb6af); font-size: .82rem; }
 .workout-list, .location-list { display: grid; gap: 12px; }
@@ -294,6 +295,138 @@ code { overflow-wrap: anywhere; }
   .builder-heading .button { padding-inline: 8px; font-size: .75rem; }
   .user-tools { gap: 7px; }
   .user-name { max-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* Body diagram (public/body-map.js). */
+.body-map { display: block; width: 100%; height: auto; }
+.body-outline path, .body-outline ellipse { fill: light-dark(#e6ebe5, #262b25); stroke: light-dark(#c3ccc2, #424a42); stroke-width: 1.5; }
+.muscle path, .muscle ellipse { fill: light-dark(#d3dbd2, #343b33); stroke: light-dark(#adb9ab, #4d574c); stroke-width: 1; transition: fill .15s; }
+.muscle.is-secondary path, .muscle.is-secondary ellipse { fill: light-dark(#9fd2ad, #3f6f4f); }
+.muscle.is-primary path, .muscle.is-primary ellipse { fill: light-dark(#2c8650, #5fc285); }
+.muscle.heat-1 path, .muscle.heat-1 ellipse { fill: light-dark(#cde9d4, #2f4a37); }
+.muscle.heat-2 path, .muscle.heat-2 ellipse { fill: light-dark(#94cfa5, #3d6f4c); }
+.muscle.heat-3 path, .muscle.heat-3 ellipse { fill: light-dark(#4fa86c, #4f9a66); }
+.muscle.heat-4 path, .muscle.heat-4 ellipse { fill: light-dark(#1f6e40, #72d196); }
+.muscle.is-selected path, .muscle.is-selected ellipse { stroke: light-dark(#c2410c, #fb923c); stroke-width: 3; }
+.body-map-interactive .muscle { cursor: pointer; }
+.body-map-interactive .muscle:hover path, .body-map-interactive .muscle:hover ellipse,
+.body-map-interactive .muscle:focus-visible path, .body-map-interactive .muscle:focus-visible ellipse {
+  stroke: light-dark(#1d5942, #a8ddbf);
+  stroke-width: 2.5;
+}
+.body-map-interactive .muscle:focus { outline: none; }
+.body-caption { fill: light-dark(#5d6861, #abb6af); font-size: 13px; font-weight: 700; }
+
+.section-intro { max-width: 720px; margin: -6px 0 16px; }
+.done-badge, .new-badge {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 20px;
+  background: light-dark(#e3f3e8, #24402f);
+  color: light-dark(#21573d, #a8ddbf);
+  font-size: .72rem;
+  font-weight: 800;
+}
+.new-badge { background: light-dark(#fff1df, #3d3020); color: light-dark(#8a4b0f, #f8c58b); }
+.usage-note { flex: none; color: light-dark(#5d6862, #abb6b0); font-size: .75rem; }
+.muted { color: light-dark(#5d6862, #abb6b0); }
+
+/* Programs */
+.program-list { display: grid; gap: 14px; }
+.program-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 18px;
+  padding: 18px 20px;
+  border: 1px solid light-dark(#e1e7e2, #3f4640);
+  border-radius: 14px;
+  background: light-dark(rgba(255,255,255,.8), rgb(34 38 33 / 80%));
+}
+.program-card h3 { margin: 0; }
+.program-card .card-heading { align-items: flex-start; margin-bottom: 8px; }
+.program-items { margin: 0 0 8px; padding-left: 1.1em; color: light-dark(#4a5b51, #bbcec3); font-size: .84rem; line-height: 1.6; }
+.program-items strong { font-weight: 650; }
+.program-status { margin: 0 0 12px; color: light-dark(#5d6862, #abb6b0); font-size: .78rem; }
+.program-log { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.program-log .field-wrap { min-width: 140px; }
+.program-log input, .program-log select { padding: 8px 9px; font-size: .82rem; }
+.program-card .card-actions { justify-content: flex-start; margin-top: 12px; }
+.program-map { align-self: center; }
+
+/* Exercises (discovery) */
+.explore-layout { display: grid; grid-template-columns: minmax(240px, 330px) minmax(0, 1fr); gap: 18px; align-items: start; }
+.explore-map { position: sticky; top: 14px; padding: 16px; }
+.map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; margin: 10px 0 6px; color: light-dark(#5d6861, #abb6af); font-size: .75rem; }
+.legend-swatch { width: 12px; height: 12px; margin-right: -5px; border-radius: 3px; }
+.swatch-primary { background: light-dark(#2c8650, #5fc285); }
+.swatch-secondary { background: light-dark(#9fd2ad, #3f6f4f); }
+.swatch-selected { border: 2px solid light-dark(#c2410c, #fb923c); }
+.map-caption { min-height: 2.4em; }
+.explore-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 16px;
+}
+.explore-filters > label { display: grid; gap: 6px; }
+.explore-filters .check-field { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.check-field input { width: auto; accent-color: #29704a; }
+.filter-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.exercise-results { display: grid; gap: 10px; }
+.exercise-result {
+  padding: 13px 15px;
+  border: 1px solid light-dark(#e1e7e2, #3f4640);
+  border-radius: 12px;
+  background: light-dark(rgba(255,255,255,.8), rgb(34 38 33 / 80%));
+}
+.exercise-result.is-selected { border-color: light-dark(#5aa67a, #5fc285); box-shadow: 0 0 0 2px light-dark(rgb(44 134 80 / 15%), rgb(95 194 133 / 20%)); }
+.exercise-result .card-heading { margin-bottom: 6px; align-items: flex-start; }
+.result-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: .96rem;
+  font-weight: 750;
+  letter-spacing: -.02em;
+  text-align: left;
+}
+.result-title:hover { color: light-dark(#21573d, #a8ddbf); text-decoration: underline; }
+.exercise-result .equipment-chips { margin-top: 0; }
+.category-chip { padding: 4px 8px; border-radius: 20px; background: light-dark(#e8ecf7, #2b3040); color: light-dark(#3f4c78, #b9c4ea); font-size: .75rem; }
+.result-muscles, .result-related { margin: 8px 0 0; color: light-dark(#4a5b51, #bbcec3); font-size: .82rem; line-height: 1.5; }
+.result-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 8px; }
+.result-footer .text-button { flex: none; }
+.result-how { flex: 1; font-size: .82rem; }
+.result-how summary { padding: 4px 0; color: light-dark(#326b4d, #9bd3b2); font-weight: 700; cursor: pointer; }
+.result-how p { margin: 6px 0 0; color: light-dark(#4a5b51, #bbcec3); line-height: 1.6; }
+.show-more { width: 100%; margin-top: 12px; }
+
+/* Muscles this week (History) */
+.week-panel { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 18px; align-items: center; margin-bottom: 16px; padding: 16px 18px; }
+.week-panel h3 { margin-bottom: 4px; }
+.week-list { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0; padding: 0; list-style: none; font-size: .84rem; }
+.week-list strong { font-weight: 700; }
+
+@media (max-width: 860px) {
+  .explore-layout { grid-template-columns: 1fr; }
+  .explore-map { position: static; display: grid; grid-template-columns: minmax(0, 220px) minmax(0, 1fr); gap: 4px 14px; align-items: center; }
+  .explore-map .map-legend, .explore-map .map-caption { grid-column: 2; }
+  .explore-map #explore-map { grid-row: 1 / span 2; }
+}
+
+@media (max-width: 700px) {
+  .view-tabs { flex-wrap: wrap; }
+  .tab-button { flex: 1 1 30%; }
+  .program-card { grid-template-columns: 1fr; }
+  .program-map { max-width: 220px; justify-self: center; }
+  .explore-filters { grid-template-columns: 1fr; }
+  .explore-map { grid-template-columns: 1fr; }
+  .explore-map .map-legend, .explore-map .map-caption { grid-column: auto; }
+  .explore-map #explore-map { grid-row: auto; max-width: 300px; justify-self: center; width: 100%; }
+  .week-panel { grid-template-columns: 1fr; }
+  .week-panel #week-map { max-width: 220px; justify-self: center; width: 100%; }
 }
 
 /* Link back to the homepage, the same in every app. */

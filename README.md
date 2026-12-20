@@ -16,6 +16,16 @@ and gym locations.
   be started from each set.
 - Log running intervals with distance in kilometres and moving/rest time in
   seconds. Session totals and average moving pace are calculated automatically.
+- Programs: save a session you repeat (strength exercises with their sets, or
+  run intervals) once, then "Mark done" on the days you do it: it is logged as
+  a workout with those sets, at the location you pick. "Adjust and log" opens
+  it in the form first, for a day that differed; it still counts as done for
+  the program. Any workout form can also be kept with "Save as program".
+- Exercises tab to discover the catalogue: search, filter by muscle group or
+  equipment (or what a location allows), "not tried yet", and "Surprise me".
+  A front and back body diagram shows the main and helping muscles of the
+  chosen exercise; clicking a muscle filters the list.
+- History shows the muscles worked in the last 7 days on the same diagram.
 - Edit and delete sessions and equipment locations. Locations used by saved
   workouts cannot be deleted until those sessions are edited.
 - SQLite persistence, health check, aggregate Prometheus metrics, JSON error
@@ -56,6 +66,22 @@ Each set can have its own repetitions and rest seconds. Run interval summaries
 sum the recorded distance, moving time, and rest time; pace is moving time
 divided by distance.
 
+## Programs and the body diagram
+
+A program keeps the same JSON as a workout, without a date (table `programs`,
+column `definition`), and goes through the same validation. Its location is
+optional: a strength program without one is checked only for existing
+exercises, and logging it needs a location. Logging
+(`POST /api/programs/:id/log` with `{"date", "locationId"}`) validates again
+against that location's equipment today. Workouts logged from a program keep
+its id (`workouts.program_id`) for "times done" and "last done"; deleting the
+program keeps them as ordinary workouts.
+
+The diagram (`public/body-map.js`) draws one shape per muscle group of
+`MUSCLES` in `src/exercises.js`, front and back, built with `createElementNS`
+(no inline markup, as the CSP requires). Each tab has its own address
+(`/#programs`, `/#exercises`, `/#history`).
+
 ## API and operations
 
 - `GET /healthz` checks service/database health; `GET /metrics` exposes
@@ -68,8 +94,14 @@ divided by distance.
   signed-in user's locations and equipment.
 - `GET /api/exercises?locationId=:id` lists exercises available with the
   selected location's equipment.
+- `GET /api/exercises?all=true` returns the whole catalogue, the muscle
+  groups, the equipment names, and how often and when that user last logged
+  each exercise.
 - `GET/POST /api/workouts`, `GET/PUT/DELETE /api/workouts/:id` list and manage
-  that user's strength and running sessions.
+  that user's strength and running sessions. A new workout may name the
+  `programId` it was adjusted from.
+- `GET/POST /api/programs`, `GET/PUT/DELETE /api/programs/:id` manage that
+  user's programs; `POST /api/programs/:id/log` logs one as a workout.
 
 The container runs as UID/GID `1000:1000`, listens on port `8080`, and stores
 the database under `/data`. Mount persistent storage at `/data`. Restrict

@@ -1,3 +1,5 @@
+import { MUSCLE_LABELS, createBodyMap, paintBodyMap } from "./body-map.js";
+
 const loginPanel = document.querySelector("#login-panel");
 const loginError = document.querySelector("#login-error");
 const appShell = document.querySelector("#app-shell");
@@ -25,8 +27,22 @@ const equipmentOptions = [
 let user = null;
 let locations = [];
 let workouts = [];
+let programs = [];
 let availableExercises = [];
 let editingWorkoutId = null;
+// The workout form also edits programs: formMode "program" hides the date and saves to /api/programs.
+let formMode = "workout";
+let editingProgramId = null;
+// From a program's "Adjust and log": the workout counts as done for that program.
+let loggingProgramId = null;
+let exerciseLoadSequence = 0;
+// Full catalogue with this person's usage (Exercises tab, muscles of the week).
+let catalogue = null;
+let catalogueStale = true;
+let selectedExerciseId = null;
+let resultLimit = 30;
+let exploreMap = null;
+let weekMap = null;
 let activeView = "train";
 let timerDeadline = 0;
 let timerInterval = null;
@@ -40,6 +56,12 @@ function makeElement(tag, className = "", text = "") {
     node.textContent = text;
   }
   return node;
+}
+
+// A confirmation in the status line (green); errors keep writing appError.textContent (red).
+function showStatus(message) {
+  appError.textContent = message;
+  appError.classList.add("is-ok");
 }
 
 function makeButton(label, className, handler) {
@@ -93,6 +115,8 @@ function showLogin(message) {
   user = null;
   locations = [];
   workouts = [];
+  programs = [];
+  catalogue = null;
   availableExercises = [];
   editingWorkoutId = null;
   stopTimer();
@@ -103,21 +127,35 @@ function showLogin(message) {
   loginError.textContent = message ?? "";
 }
 
+const VIEWS = ["train", "programs", "exercises", "history", "locations"];
+
 function selectView(view) {
   activeView = view;
+  // Each tab has its own address (#programs, #exercises...) for bookmarks and the back button.
+  if (window.location.hash.slice(1) !== view) {
+    history.replaceState(null, "", view === "train" ? window.location.pathname : `#${view}`);
+  }
   document.querySelectorAll(".tab-button[data-view]").forEach((button) => {
     const selected = button.dataset.view === view;
     button.setAttribute("aria-pressed", String(selected));
   });
-  document.querySelector("#train-view").hidden = view !== "train";
-  document.querySelector("#history-view").hidden = view !== "history";
-  document.querySelector("#locations-view").hidden = view !== "locations";
+  for (const name of VIEWS) {
+    document.querySelector(`#${name}-view`).hidden = view !== name;
+  }
   appError.textContent = "";
+  appError.classList.remove("is-ok");
+  if (view === "exercises") {
+    (catalogueStale ? loadCatalogue() : Promise.resolve()).then(renderExplore).catch((error) => {
+      appError.classList.remove("is-ok");
+      appError.textContent = error.message;
+    });
+  }
 }
 
 function renderLocationSelect(selectedId = workoutLocation.value) {
   workoutLocation.replaceChildren();
-  const empty = makeElement("option", "", "Choose a saved location");
+  const empty = makeElement("option", "", formMode === "program"
+    ? "Any location (choose when logging)" : "Choose a saved location");
   empty.value = "";
   workoutLocation.append(empty);
   for (const location of locations) {
@@ -127,7 +165,7 @@ function renderLocationSelect(selectedId = workoutLocation.value) {
   }
   if (selectedId && locations.some((location) => location.id === selectedId)) {
     workoutLocation.value = selectedId;
-  } else if (workoutType.value === "strength" && locations.length > 0) {
+  } else if (workoutType.value === "strength" && formMode === "workout" && locations.length > 0) {
     workoutLocation.value = locations[0].id;
   }
   renderNoLocationHint();
@@ -135,7 +173,8 @@ function renderLocationSelect(selectedId = workoutLocation.value) {
 
 // A strength session needs a saved location; say so instead of leaving a bare required field.
 function renderNoLocationHint() {
-  document.querySelector("#no-location-hint").hidden = !(workoutType.value === "strength" && locations.length === 0);
+  document.querySelector("#no-location-hint").hidden =
+    !(workoutType.value === "strength" && formMode === "workout" && locations.length === 0);
 }
 
 function selectedEquipment() {
@@ -300,11 +339,18 @@ function renderExerciseList(items) {
   document.querySelector("#add-exercise").disabled = availableExercises.length === 0;
 }
 
-async function loadExercises(preserve = true) {
-  const current = preserve ? collectExercises() : [];
+// Only the latest request renders: an older, slower answer must not replace a program just loaded.
+async function loadExercises(preserve = true, items = null) {
+  const sequence = ++exerciseLoadSequence;
+  const current = items ?? (preserve ? collectExercises() : []);
   const locationId = workoutLocation.value;
-  const query = locationId ? `?locationId=${encodeURIComponent(locationId)}` : "";
+  // A program without a location may use any exercise; a workout without one only bodyweight.
+  const query = locationId ? `?locationId=${encodeURIComponent(locationId)}`
+    : formMode === "program" ? "?all=true" : "";
   const response = await request(`/api/exercises${query}`);
+  if (sequence !== exerciseLoadSequence) {
+    return;
+  }
   availableExercises = response.exercises;
   renderExerciseList(current);
 }
@@ -375,16 +421,35 @@ function renderWorkoutType() {
   strengthSection.hidden = !isStrength;
   runSection.hidden = isStrength;
   document.querySelector("#location-field").hidden = false;
-  workoutLocation.required = isStrength;
+  workoutLocation.required = isStrength && formMode === "workout";
   renderNoLocationHint();
+}
+
+function setFormMode(mode, { heading, editing = false } = {}) {
+  formMode = mode;
+  const isProgram = mode === "program";
+  document.querySelector("#date-field").hidden = isProgram;
+  workoutDate.required = !isProgram;
+  workoutTitle.required = isProgram;
+  document.querySelector("#title-label").textContent = isProgram ? "Program name" : "Title";
+  workoutTitle.placeholder = isProgram ? "e.g. Push day, Legs, 5 km easy" : "Optional session name";
+  document.querySelector("#form-eyebrow").textContent = isProgram ? "Program" : "New session";
+  document.querySelector("#form-heading").textContent = heading
+    ?? (isProgram ? "New program" : "What did you work on?");
+  document.querySelector("#save-workout").textContent = isProgram
+    ? (editing ? "Save program" : "Create program")
+    : (editing ? "Save changes" : "Save workout");
+  document.querySelector("#save-as-program").hidden = isProgram || editing;
+  document.querySelector("#cancel-edit").hidden = !isProgram && !editing && !loggingProgramId;
+  renderWorkoutType();
 }
 
 function resetWorkoutForm() {
   editingWorkoutId = null;
-  document.querySelector("#form-heading").textContent = "What did you work on?";
-  document.querySelector("#save-workout").textContent = "Save workout";
-  document.querySelector("#cancel-edit").hidden = true;
+  editingProgramId = null;
+  loggingProgramId = null;
   workoutForm.reset();
+  setFormMode("workout");
   workoutType.value = "strength";
   workoutDate.value = localDateValue();
   workoutTitle.value = "";
@@ -426,6 +491,7 @@ function renderLocationList() {
           await request(`/api/locations/${encodeURIComponent(location.id)}`, { method: "DELETE" });
           await loadData();
         } catch (error) {
+          appError.classList.remove("is-ok");
           appError.textContent = error.message;
         }
       })
@@ -457,7 +523,7 @@ function renderWorkoutCard(workout) {
       ).join(", ");
       return `${exercise.name}: ${values}`;
     }).join(" · ");
-    detail = `${workout.exercises.length} exercises · ${sets} sets${detail ? ` — ${detail}` : ""}`;
+    detail = `${plural(workout.exercises.length, "exercise")} · ${plural(sets, "set")}${detail ? ` — ${detail}` : ""}`;
   } else {
     detail = `${workout.totals.distanceKm.toFixed(2)} km · ${formatDuration(workout.totals.activeSeconds)} moving · ${formatDuration(workout.totals.restSeconds)} resting · ${formatDuration(workout.totals.paceSecondsPerKm)} min/km`;
   }
@@ -489,15 +555,26 @@ function renderWorkoutList() {
 }
 
 async function loadData() {
-  const [locationResponse, workoutResponse] = await Promise.all([
+  const [locationResponse, workoutResponse, programResponse] = await Promise.all([
     request("/api/locations"),
-    request("/api/workouts")
+    request("/api/workouts"),
+    request("/api/programs")
   ]);
   locations = locationResponse.locations;
   workouts = workoutResponse.workouts;
+  programs = programResponse.programs;
+  catalogueStale = true;
+  if (!catalogue || activeView === "exercises") {
+    await loadCatalogue();
+  }
   renderLocationSelect();
   renderLocationList();
   renderWorkoutList();
+  renderProgramList();
+  renderWeek();
+  if (activeView === "exercises") {
+    renderExplore();
+  }
   await loadExercises(true);
 }
 
@@ -521,7 +598,7 @@ function updateTimer() {
   if (remaining <= 0) {
     stopTimer();
     document.querySelector("#rest-time").textContent = "00:00";
-    appError.textContent = "Rest timer complete.";
+    showStatus("Rest timer complete.");
     return;
   }
   document.querySelector("#rest-time").textContent = formatDuration(remaining);
@@ -560,10 +637,10 @@ function resetLocationForm() {
 
 async function editWorkout(workout) {
   editingWorkoutId = workout.id;
+  editingProgramId = null;
+  loggingProgramId = null;
   selectView("train");
-  document.querySelector("#form-heading").textContent = "Edit workout";
-  document.querySelector("#save-workout").textContent = "Save changes";
-  document.querySelector("#cancel-edit").hidden = false;
+  setFormMode("workout", { heading: "Edit workout", editing: true });
   workoutType.value = workout.type;
   workoutDate.value = workout.date;
   workoutTitle.value = workout.title;
@@ -572,8 +649,7 @@ async function editWorkout(workout) {
   renderWorkoutType();
   workoutError.textContent = "";
   if (workout.type === "strength") {
-    await loadExercises(false);
-    renderExerciseList(workout.exercises.map((exercise) => ({
+    await loadExercises(false, workout.exercises.map((exercise) => ({
       exerciseId: exercise.exerciseId,
       sets: exercise.sets
     })));
@@ -595,6 +671,10 @@ async function loadCurrentUser() {
     renderEquipmentOptions();
     resetWorkoutForm();
     await loadData();
+    const requested = window.location.hash.slice(1);
+    if (VIEWS.includes(requested) && requested !== activeView) {
+      selectView(requested);
+    }
   } catch (error) {
     if (error.status === 401) {
       return;
@@ -630,9 +710,7 @@ document.querySelector("#add-interval").addEventListener("click", () => {
   updateRunSummary();
 });
 
-workoutForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  workoutError.textContent = "";
+function formPayload() {
   const type = workoutType.value;
   const payload = {
     type,
@@ -656,6 +734,36 @@ workoutForm.addEventListener("submit", async (event) => {
       restSeconds: Number(interval.restSeconds)
     }));
   }
+  return payload;
+}
+
+function programPayload(payload) {
+  const { date, title, ...rest } = payload;
+  return { ...rest, name: title.trim() };
+}
+
+workoutForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  workoutError.textContent = "";
+  const payload = formPayload();
+
+  if (formMode === "program") {
+    try {
+      const path = editingProgramId ? `/api/programs/${encodeURIComponent(editingProgramId)}` : "/api/programs";
+      await request(path, { method: editingProgramId ? "PUT" : "POST", body: JSON.stringify(programPayload(payload)) });
+      const name = payload.title.trim();
+      resetWorkoutForm();
+      await loadData();
+      selectView("programs");
+      showStatus(`Program "${name}" saved.`);
+    } catch (error) {
+      workoutError.textContent = error.message;
+    }
+    return;
+  }
+  if (loggingProgramId && !editingWorkoutId) {
+    payload.programId = loggingProgramId;
+  }
 
   try {
     const path = editingWorkoutId
@@ -666,13 +774,37 @@ workoutForm.addEventListener("submit", async (event) => {
     resetWorkoutForm();
     await loadData();
     selectView("history");
-    appError.textContent = "Workout saved.";
+    showStatus("Workout saved.");
   } catch (error) {
     workoutError.textContent = error.message;
   }
 });
 
 document.querySelector("#cancel-edit").addEventListener("click", resetWorkoutForm);
+
+document.querySelector("#save-as-program").addEventListener("click", async () => {
+  workoutError.textContent = "";
+  const payload = formPayload();
+  if (!payload.title.trim()) {
+    workoutError.textContent = "Give the session a title first: it becomes the program name.";
+    workoutTitle.focus();
+    return;
+  }
+  try {
+    await request("/api/programs", { method: "POST", body: JSON.stringify(programPayload(payload)) });
+    programs = (await request("/api/programs")).programs;
+    renderProgramList();
+    showStatus(`Saved as the program "${payload.title.trim()}": find it in Programs.`);
+  } catch (error) {
+    workoutError.textContent = error.message;
+  }
+});
+
+document.querySelector("#new-program").addEventListener("click", () => {
+  startProgramForm().catch((error) => {
+    workoutError.textContent = error.message;
+  });
+});
 
 locationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -703,7 +835,491 @@ renderEquipmentOptions();
 workoutDate.value = localDateValue();
 renderWorkoutType();
 loadCurrentUser().catch((error) => {
+  appError.classList.remove("is-ok");
   appError.textContent = error.message;
 });
 
 document.querySelector("#go-locations").addEventListener("click", () => selectView("locations"));
+
+// ---------------------------------------------------------------- Programs
+
+function formatDate(value) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(`${value}T12:00:00`));
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+// "3 × 10 @ 20 kg" when every set is the same, else each set.
+function setsText(sets) {
+  const weight = (set) => set.weightKg === null || set.weightKg === undefined ? "" : ` @ ${set.weightKg} kg`;
+  const same = sets.every((set) => set.reps === sets[0].reps && set.weightKg === sets[0].weightKg);
+  return same
+    ? `${sets.length} × ${sets[0].reps}${weight(sets[0])}`
+    : `${sets.map((set) => `${set.reps}${weight(set)}`).join(", ")} reps`;
+}
+
+function programSummary(program) {
+  if (program.type === "strength") {
+    const sets = program.exercises.reduce((total, exercise) => total + exercise.sets.length, 0);
+    return `${plural(program.exercises.length, "exercise")} · ${plural(sets, "set")}`;
+  }
+  const distance = program.intervals.reduce((total, interval) => total + interval.distanceKm, 0);
+  const active = program.intervals.reduce((total, interval) => total + interval.activeSeconds, 0);
+  return `${distance.toFixed(2)} km · ${formatDuration(active)} moving`;
+}
+
+async function startProgramForm(program = null) {
+  resetWorkoutForm();
+  selectView("train");
+  setFormMode("program", { heading: program ? `Edit "${program.name}"` : "New program", editing: Boolean(program) });
+  editingProgramId = program?.id ?? null;
+  workoutType.value = program?.type ?? "strength";
+  workoutTitle.value = program?.name ?? "";
+  renderLocationSelect(program?.location?.id ?? "");
+  workoutLocation.value = program?.location?.id ?? "";
+  renderWorkoutType();
+  if (program?.type === "run") {
+    intervalList.replaceChildren(...program.intervals.map(makeIntervalRow));
+    renumberIntervals();
+    updateRunSummary();
+  }
+  await loadExercises(false, program?.type === "strength"
+    ? program.exercises.map((exercise) => ({ exerciseId: exercise.exerciseId, sets: exercise.sets }))
+    : []);
+  workoutTitle.focus();
+}
+
+// Opens the program in the workout form, dated today, to change what differed before saving.
+async function adjustAndLog(program, date, locationId) {
+  resetWorkoutForm();
+  loggingProgramId = program.id;
+  selectView("train");
+  setFormMode("workout", { heading: `Log "${program.name}"` });
+  workoutType.value = program.type;
+  workoutTitle.value = program.name;
+  workoutDate.value = date || localDateValue();
+  renderLocationSelect(locationId || program.location?.id || "");
+  renderWorkoutType();
+  if (program.type === "run") {
+    intervalList.replaceChildren(...program.intervals.map(makeIntervalRow));
+    renumberIntervals();
+    updateRunSummary();
+  } else {
+    await loadExercises(false, program.exercises.map((exercise) => ({
+      exerciseId: exercise.exerciseId, sets: exercise.sets
+    })));
+  }
+}
+
+function renderProgramCard(program) {
+  const today = localDateValue();
+  const card = makeElement("article", "program-card");
+  const main = makeElement("div", "program-main");
+
+  const heading = makeElement("div", "card-heading");
+  const title = makeElement("div");
+  title.append(
+    makeElement("h3", "", program.name),
+    makeElement("p", "card-meta", [
+      program.type === "strength" ? "Strength" : "Run",
+      program.type === "strength" ? (program.location?.name ?? "any location") : null,
+      programSummary(program)
+    ].filter(Boolean).join(" · "))
+  );
+  heading.append(title);
+  if (program.lastDone === today) {
+    heading.append(makeElement("span", "done-badge", "Done today"));
+  }
+  main.append(heading);
+
+  const items = makeElement("ul", "program-items");
+  if (program.type === "strength") {
+    for (const exercise of program.exercises) {
+      const item = makeElement("li");
+      item.append(makeElement("strong", "", exercise.name), document.createTextNode(` ${setsText(exercise.sets)}`));
+      items.append(item);
+    }
+  } else {
+    program.intervals.forEach((interval, index) => {
+      items.append(makeElement("li", "", `Interval ${index + 1}: ${interval.distanceKm} km in ${formatDuration(interval.activeSeconds)}`
+        + (interval.restSeconds ? `, rest ${formatDuration(interval.restSeconds)}` : "")));
+    });
+  }
+  main.append(items);
+  main.append(makeElement("p", "program-status", program.timesDone
+    ? `Done ${plural(program.timesDone, "time")} · last ${formatDate(program.lastDone)}`
+    : "Not done yet"));
+
+  // Log row: date, location (strength), done.
+  const log = makeElement("div", "program-log");
+  const dateLabel = makeElement("label", "field-wrap");
+  dateLabel.append(makeElement("span", "", "Day"));
+  const dateInput = makeElement("input");
+  dateInput.type = "date";
+  dateInput.value = today;
+  dateInput.max = today;
+  dateInput.setAttribute("aria-label", `Day ${program.name} was done`);
+  dateLabel.append(dateInput);
+  log.append(dateLabel);
+  let locationSelect = null;
+  if (program.type === "strength") {
+    const locationLabel = makeElement("label", "field-wrap");
+    locationLabel.append(makeElement("span", "", "Where"));
+    locationSelect = makeElement("select");
+    locationSelect.setAttribute("aria-label", `Where ${program.name} was done`);
+    for (const location of locations) {
+      const option = makeElement("option", "", location.name);
+      option.value = location.id;
+      locationSelect.append(option);
+    }
+    if (locations.length === 0) {
+      const option = makeElement("option", "", "No location yet");
+      option.value = "";
+      locationSelect.append(option);
+    }
+    locationSelect.value = program.location?.id ?? locations[0]?.id ?? "";
+    locationLabel.append(locationSelect);
+    log.append(locationLabel);
+  }
+  const done = makeButton("Mark done", "button button-primary", async () => {
+    const errorLine = document.querySelector("#programs-error");
+    errorLine.textContent = "";
+    done.disabled = true;
+    try {
+      await request(`/api/programs/${encodeURIComponent(program.id)}/log`, {
+        method: "POST",
+        body: JSON.stringify({ date: dateInput.value, ...(locationSelect ? { locationId: locationSelect.value || null } : {}) })
+      });
+      await loadData();
+      showStatus(`Logged "${program.name}" for ${formatDate(dateInput.value)}.`);
+    } catch (error) {
+      errorLine.textContent = `${program.name}: ${error.message}`;
+    } finally {
+      done.disabled = false;
+    }
+  });
+  done.setAttribute("aria-label", `Mark ${program.name} as done`);
+  log.append(done);
+  main.append(log);
+
+  const actions = makeElement("div", "card-actions");
+  actions.append(
+    makeButton("Adjust and log", "text-button", () => {
+      adjustAndLog(program, dateInput.value, locationSelect?.value).catch((error) => {
+        workoutError.textContent = error.message;
+      });
+    }),
+    makeButton("Edit", "text-button", () => {
+      startProgramForm(program).catch((error) => {
+        workoutError.textContent = error.message;
+      });
+    }),
+    makeButton("Delete", "text-button text-button-danger", async () => {
+      if (!window.confirm(`Delete the program "${program.name}"? Workouts already logged from it stay.`)) {
+        return;
+      }
+      try {
+        await request(`/api/programs/${encodeURIComponent(program.id)}`, { method: "DELETE" });
+        await loadData();
+      } catch (error) {
+        document.querySelector("#programs-error").textContent = error.message;
+      }
+    })
+  );
+  main.append(actions);
+  card.append(main);
+
+  if (program.type === "strength") {
+    const figure = makeElement("div", "program-map");
+    const map = createBodyMap({ compact: true, label: `Muscles worked by ${program.name}: `
+      + `${program.muscles.primary.map((muscle) => MUSCLE_LABELS[muscle]).join(", ") || "none"}` });
+    paintBodyMap(map, program.muscles);
+    figure.append(map);
+    card.append(figure);
+  }
+  return card;
+}
+
+function renderProgramList() {
+  document.querySelector("#program-list").replaceChildren(...programs.map(renderProgramCard));
+  document.querySelector("#programs-empty").hidden = programs.length > 0;
+}
+
+// ---------------------------------------------------------------- Exercises (discovery)
+
+const searchInput = document.querySelector("#exercise-search");
+const muscleFilter = document.querySelector("#muscle-filter");
+const equipmentFilter = document.querySelector("#equipment-filter");
+const untriedFilter = document.querySelector("#untried-filter");
+
+async function loadCatalogue() {
+  catalogue = await request("/api/exercises?all=true");
+  catalogueStale = false;
+  fillExploreFilters();
+}
+
+function fillExploreFilters() {
+  const muscle = muscleFilter.value;
+  muscleFilter.replaceChildren(new Option("Any muscle", ""),
+    ...catalogue.muscles.map((name) => new Option(MUSCLE_LABELS[name] ?? name, name)));
+  muscleFilter.value = muscle;
+
+  const equipment = equipmentFilter.value;
+  equipmentFilter.replaceChildren(new Option("Any equipment", ""));
+  if (locations.length) {
+    const group = makeElement("optgroup");
+    group.label = "Possible at";
+    locations.forEach((location) => group.append(new Option(location.name, `location:${location.id}`)));
+    equipmentFilter.append(group);
+  }
+  const uses = makeElement("optgroup");
+  uses.label = "Uses";
+  catalogue.equipment.forEach((name) => uses.append(new Option(name === "bodyweight" ? "bodyweight only" : name, `uses:${name}`)));
+  equipmentFilter.append(uses);
+  equipmentFilter.value = [...equipmentFilter.options].some((option) => option.value === equipment) ? equipment : "";
+}
+
+const fold = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
+function filteredExercises() {
+  const words = fold(searchInput.value).split(/\s+/).filter(Boolean);
+  const muscle = muscleFilter.value;
+  const equipment = equipmentFilter.value;
+  let possible = null;
+  if (equipment.startsWith("location:")) {
+    const location = locations.find((item) => item.id === equipment.slice(9));
+    possible = new Set(["bodyweight", ...(location?.equipment ?? [])]);
+  }
+  const list = catalogue.exercises.filter((exercise) => {
+    const text = fold([exercise.name, exercise.category, ...exercise.equipment,
+      ...exercise.primaryMuscles, ...exercise.secondaryMuscles].join(" "));
+    if (!words.every((word) => text.includes(word))) return false;
+    if (muscle && !exercise.primaryMuscles.includes(muscle) && !exercise.secondaryMuscles.includes(muscle)) return false;
+    if (possible && !exercise.equipment.every((name) => possible.has(name))) return false;
+    if (equipment === "uses:bodyweight" && exercise.equipment.some((name) => name !== "bodyweight")) return false;
+    if (equipment.startsWith("uses:") && equipment !== "uses:bodyweight" && !exercise.equipment.includes(equipment.slice(5))) return false;
+    if (untriedFilter.checked && catalogue.usage[exercise.id]) return false;
+    return true;
+  });
+  // With a muscle chosen, exercises where it does the main work come first.
+  const rank = (exercise) => (muscle && !exercise.primaryMuscles.includes(muscle) ? 1 : 0);
+  return list.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+function muscleNames(list) {
+  return list.map((muscle) => MUSCLE_LABELS[muscle] ?? muscle).join(", ");
+}
+
+function renderExerciseResult(exercise) {
+  const selected = exercise.id === selectedExerciseId;
+  const card = makeElement("article", `exercise-result${selected ? " is-selected" : ""}`);
+  card.dataset.exerciseId = exercise.id;
+  const top = makeElement("div", "card-heading");
+  const titleButton = makeButton(exercise.name, "result-title", () => {
+    selectedExerciseId = selected ? null : exercise.id;
+    renderExplore();
+  });
+  titleButton.setAttribute("aria-pressed", String(selected));
+  titleButton.title = "Show it on the body";
+  top.append(titleButton);
+  const usage = catalogue.usage[exercise.id];
+  top.append(usage
+    ? makeElement("span", "usage-note", `Done ${plural(usage.count, "time")} · last ${formatDate(usage.lastDate)}`)
+    : makeElement("span", "new-badge", "New to you"));
+  card.append(top);
+
+  const chips = makeElement("div", "equipment-chips");
+  chips.append(makeElement("span", "category-chip", exercise.category));
+  exercise.equipment.forEach((name) => chips.append(makeElement("span", "equipment-chip", name)));
+  card.append(chips);
+
+  const muscles = makeElement("p", "result-muscles");
+  muscles.append(makeElement("strong", "", "Main: "), document.createTextNode(muscleNames(exercise.primaryMuscles)));
+  if (exercise.secondaryMuscles.length) {
+    muscles.append(makeElement("span", "muted", ` · also ${muscleNames(exercise.secondaryMuscles)}`));
+  }
+  card.append(muscles);
+
+  const base = exercise.variantOf ? catalogue.exercises.find((item) => item.id === exercise.variantOf) : null;
+  const variants = catalogue.exercises.filter((item) => item.variantOf === exercise.id);
+  if (base || variants.length) {
+    const related = makeElement("p", "result-related");
+    const link = (item) => makeButton(item.name, "link-button", () => {
+      searchInput.value = "";
+      selectedExerciseId = item.id;
+      revealSelected();
+    });
+    if (base) {
+      related.append(document.createTextNode("Variant of "), link(base));
+    }
+    if (variants.length) {
+      related.append(document.createTextNode(`${base ? " · " : ""}Variants: `));
+      variants.forEach((item, index) => {
+        if (index) related.append(document.createTextNode(", "));
+        related.append(link(item));
+      });
+    }
+    card.append(related);
+  }
+
+  const footer = makeElement("div", "result-footer");
+  const details = makeElement("details", "result-how");
+  details.append(makeElement("summary", "", "How to do it"), makeElement("p", "", exercise.instructions));
+  details.open = selected;
+  footer.append(details, makeButton(formMode === "program" ? "Add to program" : "Add to workout", "text-button", () => addToForm(exercise)));
+  card.append(footer);
+  return card;
+}
+
+function renderExplore() {
+  if (!catalogue) {
+    return;
+  }
+  if (!exploreMap) {
+    exploreMap = createBodyMap({
+      label: "Body diagram: choose a muscle to filter the exercises",
+      onSelect: (muscle) => {
+        muscleFilter.value = muscleFilter.value === muscle ? "" : muscle;
+        selectedExerciseId = null;
+        resultLimit = 30;
+        renderExplore();
+      }
+    });
+    document.querySelector("#explore-map").append(exploreMap);
+  }
+  const list = filteredExercises();
+  const muscle = muscleFilter.value || null;
+  const selected = catalogue.exercises.find((exercise) => exercise.id === selectedExerciseId) ?? null;
+  document.querySelector("#exercise-count").textContent = `${list.length} of ${catalogue.exercises.length} exercises`;
+  document.querySelector("#exercise-results").replaceChildren(...list.slice(0, resultLimit).map(renderExerciseResult));
+  document.querySelector("#exercises-empty").hidden = list.length > 0;
+  document.querySelector("#show-more").hidden = list.length <= resultLimit;
+  paintBodyMap(exploreMap, selected
+    ? { primary: selected.primaryMuscles, secondary: selected.secondaryMuscles, selected: muscle }
+    : { primary: muscle ? [muscle] : [], selected: muscle });
+  document.querySelector("#map-caption").textContent = selected
+    ? `${selected.name}: strong green for the main muscles, soft green for the ones that help.`
+    : muscle
+      ? `${MUSCLE_LABELS[muscle]}: ${plural(list.length, "exercise")}, main work first. Click it again to clear.`
+      : "Click a muscle to see the exercises that work it.";
+}
+
+// Shows the selected exercise in the list (past "Show more" if needed) and scrolls to it.
+function revealSelected() {
+  const index = filteredExercises().findIndex((exercise) => exercise.id === selectedExerciseId);
+  if (index === -1) {
+    muscleFilter.value = "";
+    equipmentFilter.value = "";
+    untriedFilter.checked = false;
+  }
+  const position = filteredExercises().findIndex((exercise) => exercise.id === selectedExerciseId);
+  resultLimit = Math.max(resultLimit, position + 1);
+  renderExplore();
+  const card = document.querySelector(`.exercise-result[data-exercise-id="${CSS.escape(selectedExerciseId)}"]`);
+  card?.scrollIntoView({ behavior: "smooth", block: "center" });
+  card?.querySelector(".result-title")?.focus({ preventScroll: true });
+}
+
+async function addToForm(exercise) {
+  selectView("train");
+  if (workoutType.value !== "strength") {
+    workoutType.value = "strength";
+    renderWorkoutType();
+    await loadExercises(true);
+  }
+  if (!availableExercises.some((item) => item.id === exercise.id)) {
+    const needs = exercise.equipment.filter((name) => name !== "bodyweight").join(" and ");
+    workoutError.textContent = `${exercise.name} needs ${needs || "equipment"}: choose a location that has it, then add it again.`;
+    return;
+  }
+  // Replace an untouched empty first card instead of adding below it.
+  const cards = [...exerciseList.querySelectorAll(".exercise-card")];
+  if (cards.length === 1 && !cards[0].querySelector("[data-exercise-select]").value) {
+    cards[0].remove();
+  }
+  const card = makeExerciseCard(exercise.id);
+  exerciseList.append(card);
+  renumberExercises();
+  workoutError.textContent = "";
+  card.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+for (const control of [muscleFilter, equipmentFilter, untriedFilter]) {
+  control.addEventListener("change", () => {
+    selectedExerciseId = null;
+    resultLimit = 30;
+    renderExplore();
+  });
+}
+searchInput.addEventListener("input", () => {
+  resultLimit = 30;
+  renderExplore();
+});
+document.querySelector("#show-more").addEventListener("click", () => {
+  resultLimit += 30;
+  renderExplore();
+});
+document.querySelector("#clear-filters").addEventListener("click", () => {
+  searchInput.value = "";
+  muscleFilter.value = "";
+  equipmentFilter.value = "";
+  untriedFilter.checked = false;
+  selectedExerciseId = null;
+  resultLimit = 30;
+  renderExplore();
+});
+document.querySelector("#surprise-me").addEventListener("click", () => {
+  const list = filteredExercises();
+  const fresh = list.filter((exercise) => !catalogue.usage[exercise.id]);
+  const pool = fresh.length ? fresh : list;
+  if (!pool.length) {
+    return;
+  }
+  selectedExerciseId = pool[Math.floor(Math.random() * pool.length)].id;
+  revealSelected();
+});
+
+// ---------------------------------------------------------------- Muscles this week (History)
+
+function renderWeek() {
+  const panel = document.querySelector("#week-panel");
+  if (!catalogue || workouts.length === 0) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  const today = new Date(`${localDateValue()}T12:00:00`);
+  const start = new Date(today);
+  start.setDate(start.getDate() - 6);
+  const from = start.toISOString().slice(0, 10);
+  const byId = new Map(catalogue.exercises.map((exercise) => [exercise.id, exercise]));
+  const score = Object.fromEntries(catalogue.muscles.map((muscle) => [muscle, 0]));
+  for (const workout of workouts) {
+    if (workout.type !== "strength" || workout.date < from || workout.date > localDateValue()) continue;
+    for (const item of workout.exercises) {
+      const exercise = byId.get(item.exerciseId);
+      if (!exercise) continue;
+      exercise.primaryMuscles.forEach((muscle) => { score[muscle] += item.sets.length; });
+      exercise.secondaryMuscles.forEach((muscle) => { score[muscle] += item.sets.length / 2; });
+    }
+  }
+  const max = Math.max(...Object.values(score));
+  if (!weekMap) {
+    weekMap = createBodyMap({ compact: true, label: "Muscles worked in the last 7 days" });
+    document.querySelector("#week-map").append(weekMap);
+  }
+  paintBodyMap(weekMap, { heat: max > 0 ? Object.fromEntries(Object.entries(score).map(([muscle, value]) => [muscle, value / max])) : null });
+  const ranked = Object.entries(score).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]);
+  const list = document.querySelector("#week-list");
+  list.replaceChildren(...ranked.slice(0, 6).map(([muscle, value]) => {
+    const item = makeElement("li");
+    item.append(makeElement("strong", "", MUSCLE_LABELS[muscle]), document.createTextNode(` ${plural(Math.round(value * 2) / 2, "set")}`));
+    return item;
+  }));
+  const rested = Object.entries(score).filter(([, value]) => value === 0).map(([muscle]) => MUSCLE_LABELS[muscle]);
+  document.querySelector("#week-rested").textContent = ranked.length === 0
+    ? "No strength session in the last 7 days."
+    : rested.length ? `Not worked: ${rested.join(", ")}.` : "Every muscle group got some work.";
+}

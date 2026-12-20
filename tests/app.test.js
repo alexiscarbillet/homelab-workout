@@ -362,3 +362,163 @@ test("exercise catalogue has unique IDs, valid equipment and preserves existing 
   assert.ok(exercisesForEquipment(["kettlebell"]).some((e) => e.id === "kettlebell-swing"));
   assert.ok(exercisesForEquipment(["resistance band"]).some((e) => e.id === "band-pull-apart"));
 });
+
+test("programs: save once, log as done today, private to each person", async (t) => {
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const home = await addLocation(baseUrl, alice, "Home", ["dumbbell", "bench"]);
+  const created = await request(baseUrl, "/api/programs", {
+    method: "POST",
+    body: JSON.stringify({
+      name: "Push day",
+      type: "strength",
+      locationId: home.id,
+      exercises: [
+        { exerciseId: "push-up", sets: [{ weightKg: null, reps: 12, restSeconds: 60 }, { weightKg: null, reps: 10, restSeconds: 60 }] },
+        { exerciseId: "dumbbell-bench-press", sets: [{ weightKg: 20, reps: 8, restSeconds: 90 }] }
+      ]
+    })
+  }, alice);
+  assert.equal(created.response.status, 201, JSON.stringify(created.body));
+  const program = created.body.program;
+  assert.equal(program.name, "Push day");
+  assert.equal(program.location.name, "Home");
+  assert.equal(program.timesDone, 0);
+  assert.ok(program.muscles.primary.includes("chest"));
+  assert.ok(program.muscles.secondary.includes("triceps") || program.muscles.primary.includes("triceps"));
+  assert.ok(!program.muscles.secondary.some((muscle) => program.muscles.primary.includes(muscle)));
+
+  const duplicate = await request(baseUrl, "/api/programs", {
+    method: "POST", body: JSON.stringify({ name: "push DAY", type: "run", intervals: [{ distanceKm: 5, activeSeconds: 1500 }] })
+  }, alice);
+  assert.equal(duplicate.response.status, 409);
+
+  const logged = await request(baseUrl, `/api/programs/${program.id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-02" })
+  }, alice);
+  assert.equal(logged.response.status, 201, JSON.stringify(logged.body));
+  assert.equal(logged.body.workout.title, "Push day");
+  assert.equal(logged.body.workout.programId, program.id);
+  assert.equal(logged.body.workout.location.id, home.id);
+  assert.deepEqual(logged.body.workout.exercises[0].sets.map((set) => set.reps), [12, 10]);
+  assert.equal(logged.body.workout.exercises[1].sets[0].weightKg, 20);
+
+  const listed = await request(baseUrl, "/api/programs", {}, alice);
+  assert.equal(listed.body.programs[0].timesDone, 1);
+  assert.equal(listed.body.programs[0].lastDone, "2026-01-02");
+
+  // Bob sees none of it and cannot log Alice's program.
+  const bob = as("bob");
+  assert.deepEqual((await request(baseUrl, "/api/programs", {}, bob)).body.programs, []);
+  const stolen = await request(baseUrl, `/api/programs/${program.id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-02" })
+  }, bob);
+  assert.equal(stolen.response.status, 404);
+
+  // "Adjust and log": a workout typed by hand that names the program counts for it too.
+  const adjusted = await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({ type: "strength", date: "2026-01-05", title: "Push day", locationId: home.id, programId: program.id,
+      exercises: [{ exerciseId: "push-up", sets: [{ weightKg: null, reps: 15, restSeconds: 60 }] }] })
+  }, alice);
+  assert.equal(adjusted.response.status, 201);
+  assert.equal((await request(baseUrl, `/api/programs/${program.id}`, {}, alice)).body.program.lastDone, "2026-01-05");
+  const foreign = await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({ type: "run", date: "2026-01-05", programId: program.id, intervals: [{ distanceKm: 1, activeSeconds: 300 }] })
+  }, bob);
+  assert.equal(foreign.response.status, 400);
+
+  // Deleting the program keeps the workouts.
+  const removed = await request(baseUrl, `/api/programs/${program.id}`, { method: "DELETE" }, alice);
+  assert.equal(removed.response.status, 204);
+  const workouts = await request(baseUrl, "/api/workouts", {}, alice);
+  assert.equal(workouts.body.workouts.length, 2);
+  assert.ok(workouts.body.workouts.every((workout) => workout.programId === null));
+});
+
+test("programs: optional location, checked again when logged", async (t) => {
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const created = await request(baseUrl, "/api/programs", {
+    method: "POST",
+    body: JSON.stringify({ name: "Barbell day", type: "strength",
+      exercises: [{ exerciseId: "barbell-row", sets: [{ weightKg: 50, reps: 5, restSeconds: 120 }] }] })
+  }, alice);
+  assert.equal(created.response.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.program.location, null);
+  const id = created.body.program.id;
+
+  const noLocation = await request(baseUrl, `/api/programs/${id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-02" })
+  }, alice);
+  assert.equal(noLocation.response.status, 400);
+  assert.match(noLocation.body.error, /location/);
+
+  const bare = await addLocation(baseUrl, alice, "Park", []);
+  const missingGear = await request(baseUrl, `/api/programs/${id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-02", locationId: bare.id })
+  }, alice);
+  assert.equal(missingGear.response.status, 400);
+  assert.match(missingGear.body.error, /equipment/);
+
+  const gym = await addLocation(baseUrl, alice, "Gym", ["barbell"]);
+  const ok = await request(baseUrl, `/api/programs/${id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-03", locationId: gym.id })
+  }, alice);
+  assert.equal(ok.response.status, 201);
+
+  const badDate = await request(baseUrl, `/api/programs/${id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-02-30", locationId: gym.id })
+  }, alice);
+  assert.equal(badDate.response.status, 400);
+
+  // Renaming and a run program.
+  const renamed = await request(baseUrl, `/api/programs/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name: "Back day", type: "strength", locationId: gym.id,
+      exercises: [{ exerciseId: "barbell-row", sets: [{ weightKg: 55, reps: 5, restSeconds: 120 }] }] })
+  }, alice);
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.program.name, "Back day");
+  assert.equal(renamed.body.program.location.name, "Gym");
+  const run = await request(baseUrl, "/api/programs", {
+    method: "POST", body: JSON.stringify({ name: "5 km", type: "run", intervals: [{ distanceKm: 5, activeSeconds: 1680, restSeconds: 0 }] })
+  }, alice);
+  assert.equal(run.response.status, 201);
+  const runLogged = await request(baseUrl, `/api/programs/${run.body.program.id}/log`, {
+    method: "POST", body: JSON.stringify({ date: "2026-01-04" })
+  }, alice);
+  assert.equal(runLogged.response.status, 201);
+  assert.equal(runLogged.body.workout.totals.distanceKm, 5);
+
+  // Deleting the location leaves the program without one.
+  await request(baseUrl, `/api/programs/${id}`, {
+    method: "PUT",
+    body: JSON.stringify({ name: "Back day", type: "strength", locationId: bare.id,
+      exercises: [{ exerciseId: "push-up", sets: [{ weightKg: null, reps: 5, restSeconds: 60 }] }] })
+  }, alice);
+  const deleted = await request(baseUrl, `/api/locations/${bare.id}`, { method: "DELETE" }, alice);
+  assert.equal(deleted.response.status, 204);
+  const after = await request(baseUrl, `/api/programs/${id}`, {}, alice);
+  assert.equal(after.body.program.location, null);
+});
+
+test("full catalogue for discovery, with each person's own usage", async (t) => {
+  const { baseUrl } = await startApp(t);
+  const alice = as("alice");
+  const home = await addLocation(baseUrl, alice, "Home", []);
+  await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({ type: "strength", date: "2026-01-02", locationId: home.id,
+      exercises: [{ exerciseId: "push-up", sets: [{ weightKg: null, reps: 10, restSeconds: 60 }] }] })
+  }, alice);
+  const all = await request(baseUrl, "/api/exercises?all=true", {}, alice);
+  assert.equal(all.response.status, 200);
+  assert.equal(all.body.exercises.length, EXERCISES.length);
+  assert.ok(all.body.muscles.includes("lats"));
+  assert.ok(all.body.equipment.includes("bodyweight") && all.body.equipment.includes("kettlebell"));
+  assert.deepEqual(all.body.usage["push-up"], { count: 1, lastDate: "2026-01-02" });
+  const bobs = await request(baseUrl, "/api/exercises?all=true", {}, as("bob"));
+  assert.deepEqual(bobs.body.usage, {});
+});
