@@ -17,7 +17,7 @@ const MAX_INTERVALS = 100;
 const MAX_PROGRAMS = 100;
 const EQUIPMENT_OPTIONS = new Set([
   "barbell", "bench", "dumbbell", "kettlebell", "pull-up bar",
-  "resistance band", "rowing machine", "squat rack", "treadmill"
+  "parallel bars", "resistance band", "rowing machine", "squat rack", "stepper", "treadmill"
 ]);
 const EXERCISE_BY_ID = new Map(EXERCISES.map((exercise) => [exercise.id, exercise]));
 const PUBLIC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../public");

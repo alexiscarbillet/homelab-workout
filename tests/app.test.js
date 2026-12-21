@@ -331,7 +331,8 @@ test("the page can be installed: its icon, manifest and images resolve", async (
 test("exercise catalogue has unique IDs, valid equipment and preserves existing entries", () => {
   const allowed = new Set([
     "bodyweight", "barbell", "bench", "dumbbell", "kettlebell",
-    "pull-up bar", "resistance band", "rowing machine", "squat rack", "treadmill"
+    "parallel bars", "pull-up bar", "resistance band", "rowing machine", "squat rack",
+    "stepper", "treadmill"
   ]);
   const ids = new Set();
   for (const exercise of EXERCISES) {

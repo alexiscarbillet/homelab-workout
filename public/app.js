@@ -21,7 +21,7 @@ const appError = document.querySelector("#app-error");
 
 const equipmentOptions = [
   "barbell", "bench", "dumbbell", "kettlebell", "pull-up bar",
-  "resistance band", "rowing machine", "squat rack", "treadmill"
+  "parallel bars", "resistance band", "rowing machine", "squat rack", "stepper", "treadmill"
 ];
 
 let user = null;
