@@ -298,6 +298,12 @@ export const EXERCISES = [
   { id: "treadmill-incline-walk", name: "Treadmill incline walk", category: "Cardio", equipment: ["treadmill"], primaryMuscles: ["glutes", "calves", "hamstrings"], secondaryMuscles: ["quads", "hip flexors"], instructions: "Set a challenging incline and brisk pace without holding onto the handrails; drive smoothly through your glutes and calves." }
 ];
 
+// Cardio machines (stepper, treadmill, rowing machine): logged with time, distance and calories
+// read on the machine's display, and photos of it, instead of (or as well as) sets.
+for (const exercise of EXERCISES) {
+  exercise.machine = exercise.category === "Cardio" && exercise.equipment.some((name) => name !== "bodyweight");
+}
+
 export function exercisesForEquipment(equipment) {
   const available = new Set(["bodyweight", ...equipment.map((name) => name.trim().toLowerCase())]);
   return EXERCISES.filter((exercise) =>

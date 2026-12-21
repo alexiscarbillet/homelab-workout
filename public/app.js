@@ -30,6 +30,10 @@ let workouts = [];
 let programs = [];
 let availableExercises = [];
 let editingWorkoutId = null;
+// Photos already saved with the workout being edited (deleted at once from the form).
+let editingPhotos = [];
+// Photos picked in the form, uploaded once the workout is saved.
+const pendingPhotos = new WeakMap();
 // The workout form also edits programs: formMode "program" hides the date and saves to /api/programs.
 let formMode = "workout";
 let editingProgramId = null;
@@ -204,11 +208,23 @@ function setRowsForCard(card) {
   }));
 }
 
+function machineValue(card, key) {
+  const value = card.querySelector(`[data-machine="${key}"]`)?.value ?? "";
+  return value === "" ? null : Number(value);
+}
+
 function collectExercises() {
-  return [...exerciseList.querySelectorAll(".exercise-card")].map((card) => ({
-    exerciseId: card.querySelector("[data-exercise-select]").value,
-    sets: setRowsForCard(card)
-  }));
+  return [...exerciseList.querySelectorAll(".exercise-card")].map((card) => {
+    const minutes = machineValue(card, "minutes");
+    return {
+      exerciseId: card.querySelector("[data-exercise-select]").value,
+      sets: setRowsForCard(card),
+      durationSeconds: minutes === null ? null : Math.round(minutes * 60),
+      distanceKm: machineValue(card, "distance"),
+      calories: machineValue(card, "calories") === null ? null : Math.round(machineValue(card, "calories")),
+      pendingPhotos: pendingPhotos.get(card) ?? []
+    };
+  });
 }
 
 function makeSetRow(index, values = {}) {
@@ -272,26 +288,45 @@ function renumberExercises() {
   });
 }
 
-function makeExerciseCard(exerciseId = "", sets = [{ reps: 8, restSeconds: 90 }]) {
-  const card = makeElement("article", "exercise-card");
-  const heading = makeElement("div", "card-heading");
-  heading.append(makeElement("span", "exercise-index", `Exercise ${exerciseList.children.length + 1}`));
-  const label = makeElement("label");
-  label.append(makeElement("span", "sr-only", "Exercise"));
-  const select = makeElement("select");
-  select.dataset.exerciseSelect = "";
-  select.setAttribute("aria-label", `Exercise ${exerciseList.children.length + 1}`);
+// The builder's filters (name, machine, body part) narrow every "Choose exercise" list; an exercise
+// already chosen in a card always stays in its own list.
+const builderSearch = document.querySelector("#builder-search");
+const builderEquipment = document.querySelector("#builder-equipment");
+const builderMuscle = document.querySelector("#builder-muscle");
+
+function foldText(text) {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function builderFiltered() {
+  const words = foldText(builderSearch.value).split(/\s+/).filter(Boolean);
+  const equipment = builderEquipment.value;
+  const muscle = builderMuscle.value;
+  return availableExercises.filter((exercise) => {
+    const text = foldText([exercise.name, exercise.category, ...exercise.equipment].join(" "));
+    if (!words.every((word) => text.includes(word))) return false;
+    if (equipment === "bodyweight" && exercise.equipment.some((name) => name !== "bodyweight")) return false;
+    if (equipment && equipment !== "bodyweight" && !exercise.equipment.includes(equipment)) return false;
+    if (muscle && !exercise.primaryMuscles.includes(muscle) && !exercise.secondaryMuscles.includes(muscle)) return false;
+    return true;
+  });
+}
+
+function fillExerciseSelect(select, exerciseId = select.value) {
   const placeholder = makeElement("option", "", "Choose exercise");
   placeholder.value = "";
-  select.append(placeholder);
-  if (exerciseId && !availableExercises.some((exercise) => exercise.id === exerciseId)) {
+  select.replaceChildren(placeholder);
+  const shown = builderFiltered();
+  const chosen = exerciseId && availableExercises.find((exercise) => exercise.id === exerciseId);
+  if (exerciseId && !chosen) {
     const missing = makeElement("option", "", "No longer available at this location");
     missing.value = exerciseId;
-    missing.selected = true;
     select.append(missing);
+  } else if (chosen && !shown.includes(chosen)) {
+    shown.push(chosen);
   }
   const groups = new Map();
-  for (const exercise of availableExercises) {
+  for (const exercise of shown) {
     if (!groups.has(exercise.category)) {
       groups.set(exercise.category, []);
     }
@@ -307,9 +342,189 @@ function makeExerciseCard(exerciseId = "", sets = [{ reps: 8, restSeconds: 90 }]
     }
     select.append(group);
   }
-  if (exerciseId) {
-    select.value = exerciseId;
+  select.value = exerciseId || "";
+}
+
+function fillBuilderFilters() {
+  const equipment = builderEquipment.value;
+  const names = [...new Set(availableExercises.flatMap((exercise) => exercise.equipment))]
+    .filter((name) => name !== "bodyweight").sort();
+  builderEquipment.replaceChildren(new Option("Any equipment", ""), new Option("Bodyweight only", "bodyweight"),
+    ...names.map((name) => new Option(name, name)));
+  builderEquipment.value = [...builderEquipment.options].some((option) => option.value === equipment) ? equipment : "";
+
+  const muscle = builderMuscle.value;
+  const muscles = [...new Set(availableExercises.flatMap((exercise) => exercise.primaryMuscles))]
+    .sort((a, b) => (MUSCLE_LABELS[a] ?? a).localeCompare(MUSCLE_LABELS[b] ?? b));
+  builderMuscle.replaceChildren(new Option("Any muscle", ""),
+    ...muscles.map((name) => new Option(MUSCLE_LABELS[name] ?? name, name)));
+  builderMuscle.value = muscles.includes(muscle) ? muscle : "";
+}
+
+function applyBuilderFilters() {
+  for (const select of exerciseList.querySelectorAll("[data-exercise-select]")) {
+    fillExerciseSelect(select);
   }
+  const filtering = builderSearch.value.trim() || builderEquipment.value || builderMuscle.value;
+  document.querySelector("#builder-filter-count").textContent = filtering
+    ? `${builderFiltered().length} of ${availableExercises.length} exercises match.`
+    : `${availableExercises.length} exercises at this location.`;
+}
+
+builderSearch.addEventListener("input", applyBuilderFilters);
+builderEquipment.addEventListener("change", applyBuilderFilters);
+builderMuscle.addEventListener("change", applyBuilderFilters);
+
+const DEFAULT_SETS = [{ reps: 8, restSeconds: 90 }];
+
+function exerciseById(id) {
+  return availableExercises.find((exercise) => exercise.id === id)
+    ?? catalogue?.exercises.find((exercise) => exercise.id === id);
+}
+
+// What the form keeps of a saved exercise (workout or program) to show it again.
+function formItem(exercise) {
+  return {
+    exerciseId: exercise.exerciseId,
+    sets: exercise.sets,
+    durationSeconds: exercise.durationSeconds ?? null,
+    distanceKm: exercise.distanceKm ?? null,
+    calories: exercise.calories ?? null
+  };
+}
+
+function isUntouchedDefaultSet(card) {
+  const rows = setRowsForCard(card);
+  return rows.length === 1 && rows[0].weightKg === "" && rows[0].reps === "8" && rows[0].restSeconds === "90";
+}
+
+function makeMachineField(label, key, value, step) {
+  const wrap = makeElement("label", "field-wrap");
+  wrap.append(makeElement("span", "", label));
+  const input = makeElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.step = step;
+  input.inputMode = "decimal";
+  input.value = value ?? "";
+  input.dataset.machine = key;
+  wrap.append(input);
+  return wrap;
+}
+
+function photoThumb(url, label, onRemove) {
+  const item = makeElement("div", "photo-thumb");
+  const link = makeElement("a");
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener";
+  const image = makeElement("img");
+  image.src = url;
+  image.alt = label;
+  image.loading = "lazy";
+  link.append(image);
+  item.append(link);
+  if (onRemove) {
+    const remove = makeButton("×", "photo-remove", onRemove);
+    remove.setAttribute("aria-label", `Remove ${label.toLowerCase()}`);
+    item.append(remove);
+  }
+  return item;
+}
+
+function renderCardPhotos(card) {
+  const list = card.querySelector(".photo-list");
+  if (!list) return;
+  const exerciseId = card.querySelector("[data-exercise-select]").value;
+  list.replaceChildren();
+  for (const photo of editingPhotos.filter((item) => item.exerciseId === exerciseId)) {
+    list.append(photoThumb(photo.url, "Saved photo", async () => {
+      if (!window.confirm("Delete this photo? This cannot be undone.")) return;
+      try {
+        const response = await request(photo.url, { method: "DELETE" });
+        editingPhotos = response.workout.photos;
+        workouts = workouts.map((workout) => workout.id === response.workout.id ? response.workout : workout);
+        renderWorkoutList();
+        renderCardPhotos(card);
+      } catch (error) {
+        workoutError.textContent = error.message;
+      }
+    }));
+  }
+  const pending = pendingPhotos.get(card) ?? [];
+  pending.forEach((photo, index) => {
+    list.append(photoThumb(photo.url, "New photo", () => {
+      URL.revokeObjectURL(photo.url);
+      pending.splice(index, 1);
+      renderCardPhotos(card);
+    }));
+  });
+}
+
+// Time, distance and calories as the machine shows them, and photos of its display.
+function makeMachineBlock(card, values) {
+  const block = makeElement("div", "machine-block");
+  const fields = makeElement("div", "machine-fields");
+  fields.append(
+    makeMachineField("Time (min)", "minutes", values.durationSeconds ? Math.round(values.durationSeconds / 6) / 10 : "", "0.5"),
+    makeMachineField("Distance (km)", "distance", values.distanceKm, "0.01"),
+    makeMachineField("Calories (kcal)", "calories", values.calories, "1")
+  );
+  block.append(fields);
+  if (formMode === "workout") {
+    const photos = makeElement("div", "machine-photos");
+    const pick = makeElement("label", "button button-quiet photo-pick", "Add photos");
+    const input = makeElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.multiple = true;
+    input.className = "sr-only";
+    input.addEventListener("change", () => {
+      const pending = pendingPhotos.get(card) ?? [];
+      for (const file of input.files) {
+        pending.push({ file, url: URL.createObjectURL(file) });
+      }
+      pendingPhotos.set(card, pending);
+      input.value = "";
+      renderCardPhotos(card);
+    });
+    pick.append(input);
+    photos.append(pick, makeElement("div", "photo-list"));
+    block.append(photos);
+  }
+  return block;
+}
+
+function updateMachineBlock(card, values = {}) {
+  const exercise = exerciseById(card.querySelector("[data-exercise-select]").value);
+  const current = card.querySelector(".machine-block");
+  if (!exercise?.machine) {
+    current?.remove();
+    return;
+  }
+  if (!current) {
+    card.append(makeMachineBlock(card, values));
+  }
+  renderCardPhotos(card);
+}
+
+function makeExerciseCard(exerciseId = "", sets = DEFAULT_SETS, extra = {}) {
+  const card = makeElement("article", "exercise-card");
+  const heading = makeElement("div", "card-heading");
+  heading.append(makeElement("span", "exercise-index", `Exercise ${exerciseList.children.length + 1}`));
+  const label = makeElement("label", "exercise-pick");
+  label.append(makeElement("span", "sr-only", "Exercise"));
+  const select = makeElement("select");
+  select.dataset.exerciseSelect = "";
+  select.setAttribute("aria-label", `Exercise ${exerciseList.children.length + 1}`);
+  fillExerciseSelect(select, exerciseId);
+  select.addEventListener("change", () => {
+    // A machine is logged with its display's numbers: drop the set nobody filled in yet.
+    if (exerciseById(select.value)?.machine && isUntouchedDefaultSet(card)) {
+      card.querySelector(".set-list").replaceChildren();
+    }
+    updateMachineBlock(card);
+  });
   label.append(select);
   heading.append(label);
   heading.append(makeButton("Add set", "button button-secondary", () => {
@@ -318,6 +533,7 @@ function makeExerciseCard(exerciseId = "", sets = [{ reps: 8, restSeconds: 90 }]
     setList.append(makeSetRow(setList.children.length, previous));
   }));
   heading.append(makeButton("Remove", "text-button text-button-danger", () => {
+    for (const photo of pendingPhotos.get(card) ?? []) URL.revokeObjectURL(photo.url);
     card.remove();
     renumberExercises();
   }));
@@ -326,15 +542,21 @@ function makeExerciseCard(exerciseId = "", sets = [{ reps: 8, restSeconds: 90 }]
     setList.append(makeSetRow(index, set));
   }
   card.append(heading, setList);
+  if (extra.pendingPhotos?.length) {
+    pendingPhotos.set(card, extra.pendingPhotos);
+  }
+  updateMachineBlock(card, extra);
   return card;
 }
 
 function renderExerciseList(items) {
   exerciseList.replaceChildren();
   for (const item of items) {
-    exerciseList.append(makeExerciseCard(item.exerciseId, item.sets));
+    exerciseList.append(makeExerciseCard(item.exerciseId, item.sets, item));
   }
   renumberExercises();
+  applyBuilderFilters();
+  document.querySelector("#builder-filters").hidden = availableExercises.length === 0;
   document.querySelector("#no-exercises").hidden = availableExercises.length > 0;
   document.querySelector("#add-exercise").disabled = availableExercises.length === 0;
 }
@@ -352,6 +574,7 @@ async function loadExercises(preserve = true, items = null) {
     return;
   }
   availableExercises = response.exercises;
+  fillBuilderFilters();
   renderExerciseList(current);
 }
 
@@ -446,6 +669,7 @@ function setFormMode(mode, { heading, editing = false } = {}) {
 
 function resetWorkoutForm() {
   editingWorkoutId = null;
+  editingPhotos = [];
   editingProgramId = null;
   loggingProgramId = null;
   workoutForm.reset();
@@ -518,12 +742,15 @@ function renderWorkoutCard(workout) {
   if (workout.type === "strength") {
     const sets = workout.exercises.reduce((total, exercise) => total + exercise.sets.length, 0);
     detail = workout.exercises.map((exercise) => {
-      const values = exercise.sets.map((set) =>
-        `${set.weightKg === null ? "Bodyweight" : `${set.weightKg} kg`} × ${set.reps}`
-      ).join(", ");
-      return `${exercise.name}: ${values}`;
+      const values = [
+        exercise.sets.map((set) =>
+          `${set.weightKg === null ? "Bodyweight" : `${set.weightKg} kg`} × ${set.reps}`
+        ).join(", "),
+        machineText(exercise)
+      ].filter(Boolean).join(", ");
+      return values ? `${exercise.name}: ${values}` : exercise.name;
     }).join(" · ");
-    detail = `${plural(workout.exercises.length, "exercise")} · ${plural(sets, "set")}${detail ? ` — ${detail}` : ""}`;
+    detail = `${plural(workout.exercises.length, "exercise")}${sets ? ` · ${plural(sets, "set")}` : ""}${detail ? ` — ${detail}` : ""}`;
   } else {
     detail = `${workout.totals.distanceKm.toFixed(2)} km · ${formatDuration(workout.totals.activeSeconds)} moving · ${formatDuration(workout.totals.restSeconds)} resting · ${formatDuration(workout.totals.paceSecondsPerKm)} min/km`;
   }
@@ -542,7 +769,16 @@ function renderWorkoutCard(workout) {
       }
     })
   );
-  card.append(heading, makeElement("p", "workout-detail", detail), actions);
+  card.append(heading, makeElement("p", "workout-detail", detail));
+  if (workout.photos?.length) {
+    const names = new Map(workout.exercises.map((exercise) => [exercise.exerciseId, exercise.name]));
+    const gallery = makeElement("div", "photo-list");
+    for (const photo of workout.photos) {
+      gallery.append(photoThumb(photo.url, names.get(photo.exerciseId) ? `Photo, ${names.get(photo.exerciseId)}` : "Photo"));
+    }
+    card.append(gallery);
+  }
+  card.append(actions);
   return card;
 }
 
@@ -637,6 +873,7 @@ function resetLocationForm() {
 
 async function editWorkout(workout) {
   editingWorkoutId = workout.id;
+  editingPhotos = workout.photos ?? [];
   editingProgramId = null;
   loggingProgramId = null;
   selectView("train");
@@ -649,10 +886,7 @@ async function editWorkout(workout) {
   renderWorkoutType();
   workoutError.textContent = "";
   if (workout.type === "strength") {
-    await loadExercises(false, workout.exercises.map((exercise) => ({
-      exerciseId: exercise.exerciseId,
-      sets: exercise.sets
-    })));
+    await loadExercises(false, workout.exercises.map(formItem));
   } else {
     intervalList.replaceChildren(...workout.intervals.map(makeIntervalRow));
     renumberIntervals();
@@ -700,7 +934,13 @@ workoutLocation.addEventListener("change", () => {
 
 document.querySelector("#add-exercise").addEventListener("click", () => {
   if (availableExercises.length > 0) {
-    exerciseList.append(makeExerciseCard(availableExercises[0].id));
+    // The first exercise the filters leave, so typing "stepper" then "Add exercise" adds a stepper one.
+    const card = makeExerciseCard("");
+    const select = card.querySelector("[data-exercise-select]");
+    select.value = select.querySelector("optgroup option")?.value ?? "";
+    select.dispatchEvent(new Event("change"));
+    exerciseList.append(card);
+    renumberExercises();
   }
 });
 
@@ -721,6 +961,9 @@ function formPayload() {
   if (type === "strength") {
     payload.exercises = collectExercises().map((exercise) => ({
       exerciseId: exercise.exerciseId,
+      durationSeconds: exercise.durationSeconds,
+      distanceKm: exercise.distanceKm,
+      calories: exercise.calories,
       sets: exercise.sets.map((set) => ({
         weightKg: set.weightKg === "" ? null : Number(set.weightKg),
         reps: Number(set.reps),
@@ -765,20 +1008,75 @@ workoutForm.addEventListener("submit", async (event) => {
     payload.programId = loggingProgramId;
   }
 
+  // Photos picked in the form, with the exercise they belong to, sent once the workout exists.
+  const photos = payload.type === "strength"
+    ? collectExercises().flatMap((exercise) => exercise.pendingPhotos.map((photo) => ({ ...photo, exerciseId: exercise.exerciseId })))
+    : [];
+  let saved;
   try {
     const path = editingWorkoutId
       ? `/api/workouts/${encodeURIComponent(editingWorkoutId)}`
       : "/api/workouts";
     const method = editingWorkoutId ? "PUT" : "POST";
-    await request(path, { method, body: JSON.stringify(payload) });
-    resetWorkoutForm();
-    await loadData();
-    selectView("history");
-    showStatus("Workout saved.");
+    saved = (await request(path, { method, body: JSON.stringify(payload) })).workout;
   } catch (error) {
     workoutError.textContent = error.message;
+    return;
   }
+  const failed = [];
+  for (const [index, photo] of photos.entries()) {
+    showStatus(`Workout saved. Sending photo ${index + 1} of ${photos.length}…`);
+    try {
+      await uploadPhoto(saved.id, photo.exerciseId, photo.file);
+    } catch (error) {
+      failed.push(error.message);
+    }
+  }
+  for (const photo of photos) URL.revokeObjectURL(photo.url);
+  resetWorkoutForm();
+  await loadData().catch(() => {});
+  selectView("history");
+  if (failed.length) {
+    document.querySelector("#history-error").textContent =
+      `The workout is saved, but ${plural(failed.length, "photo")} could not be sent: ${failed[0]} Edit the workout to add it again.`;
+  }
+  showStatus(photos.length && !failed.length ? `Workout saved with ${plural(photos.length, "photo")}.` : "Workout saved.");
 });
+
+// The photo is drawn again at most 2000 px wide or high and saved as JPEG: smaller to send and
+// store, and without the camera's metadata (place, phone).
+async function shrinkPhoto(file) {
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const factor = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * factor);
+  canvas.height = Math.round(bitmap.height * factor);
+  const context = canvas.getContext("2d");
+  // JPEG has no transparency: a screenshot with see-through parts gets a white background.
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  for (const quality of [0.85, 0.75, 0.6]) {
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (blob && blob.size <= 3.8 * 1024 * 1024) return blob;
+  }
+  throw new Error("This photo is too large, even made smaller.");
+}
+
+async function uploadPhoto(workoutId, exerciseId, file) {
+  let blob;
+  try {
+    blob = await shrinkPhoto(file);
+  } catch (error) {
+    throw new Error(error.message?.includes("too large") ? error.message : `"${file.name}" could not be read as a photo.`);
+  }
+  await request(`/api/workouts/${encodeURIComponent(workoutId)}/photos?exerciseId=${encodeURIComponent(exerciseId)}`, {
+    method: "POST",
+    body: blob,
+    headers: { "Content-Type": "image/jpeg" }
+  });
+}
 
 document.querySelector("#cancel-edit").addEventListener("click", resetWorkoutForm);
 
@@ -852,7 +1150,17 @@ function plural(count, word) {
 }
 
 // "3 × 10 @ 20 kg" when every set is the same, else each set.
+// "30 min, 2.4 km, 310 kcal": what a cardio machine's display showed.
+function machineText(exercise) {
+  return [
+    exercise.durationSeconds ? `${Math.round(exercise.durationSeconds / 6) / 10} min` : "",
+    exercise.distanceKm ? `${exercise.distanceKm} km` : "",
+    exercise.calories ? `${exercise.calories} kcal` : ""
+  ].filter(Boolean).join(", ");
+}
+
 function setsText(sets) {
+  if (!sets.length) return "";
   const weight = (set) => set.weightKg === null || set.weightKg === undefined ? "" : ` @ ${set.weightKg} kg`;
   const same = sets.every((set) => set.reps === sets[0].reps && set.weightKg === sets[0].weightKg);
   return same
@@ -863,7 +1171,7 @@ function setsText(sets) {
 function programSummary(program) {
   if (program.type === "strength") {
     const sets = program.exercises.reduce((total, exercise) => total + exercise.sets.length, 0);
-    return `${plural(program.exercises.length, "exercise")} · ${plural(sets, "set")}`;
+    return `${plural(program.exercises.length, "exercise")}${sets ? ` · ${plural(sets, "set")}` : ""}`;
   }
   const distance = program.intervals.reduce((total, interval) => total + interval.distanceKm, 0);
   const active = program.intervals.reduce((total, interval) => total + interval.activeSeconds, 0);
@@ -886,7 +1194,7 @@ async function startProgramForm(program = null) {
     updateRunSummary();
   }
   await loadExercises(false, program?.type === "strength"
-    ? program.exercises.map((exercise) => ({ exerciseId: exercise.exerciseId, sets: exercise.sets }))
+    ? program.exercises.map(formItem)
     : []);
   workoutTitle.focus();
 }
@@ -907,9 +1215,7 @@ async function adjustAndLog(program, date, locationId) {
     renumberIntervals();
     updateRunSummary();
   } else {
-    await loadExercises(false, program.exercises.map((exercise) => ({
-      exerciseId: exercise.exerciseId, sets: exercise.sets
-    })));
+    await loadExercises(false, program.exercises.map(formItem));
   }
 }
 
@@ -938,7 +1244,8 @@ function renderProgramCard(program) {
   if (program.type === "strength") {
     for (const exercise of program.exercises) {
       const item = makeElement("li");
-      item.append(makeElement("strong", "", exercise.name), document.createTextNode(` ${setsText(exercise.sets)}`));
+      const text = [setsText(exercise.sets), machineText(exercise)].filter(Boolean).join(", ");
+      item.append(makeElement("strong", "", exercise.name), document.createTextNode(text ? ` ${text}` : ""));
       items.append(item);
     }
   } else {
@@ -1301,8 +1608,10 @@ function renderWeek() {
     for (const item of workout.exercises) {
       const exercise = byId.get(item.exerciseId);
       if (!exercise) continue;
-      exercise.primaryMuscles.forEach((muscle) => { score[muscle] += item.sets.length; });
-      exercise.secondaryMuscles.forEach((muscle) => { score[muscle] += item.sets.length / 2; });
+      // A cardio machine logged with its display only counts like three sets.
+      const weight = item.sets.length || (exercise.machine ? 3 : 0);
+      exercise.primaryMuscles.forEach((muscle) => { score[muscle] += weight; });
+      exercise.secondaryMuscles.forEach((muscle) => { score[muscle] += weight / 2; });
     }
   }
   const max = Math.max(...Object.values(score));

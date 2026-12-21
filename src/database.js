@@ -123,5 +123,26 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     database.exec("ALTER TABLE workouts ADD COLUMN program_id TEXT");
   }
   database.exec("CREATE INDEX IF NOT EXISTS workouts_program_idx ON workouts(program_id, date DESC)");
+  // Cardio machines: what the display showed. Added 2026-12-21.
+  const exerciseColumns = database.prepare("PRAGMA table_info(workout_exercises)").all().map((column) => column.name);
+  for (const [name, type] of [["duration_seconds", "INTEGER"], ["distance_km", "REAL"], ["calories", "INTEGER"]]) {
+    if (!exerciseColumns.includes(name)) {
+      database.exec(`ALTER TABLE workout_exercises ADD COLUMN ${name} ${type}`);
+    }
+  }
+  // Photos of a session (a machine's display, for example), kept as JPEG files next to the
+  // database. They belong to the workout, labelled with the exercise, so editing the workout
+  // (which rewrites its exercises) keeps them. Added 2026-12-21.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS workout_photos (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      workout_id TEXT NOT NULL REFERENCES workouts(id) ON DELETE CASCADE,
+      exercise_key TEXT,
+      bytes INTEGER NOT NULL CHECK(bytes > 0),
+      created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS workout_photos_workout_idx ON workout_photos(workout_id, created_at);
+  `);
   return database;
 }

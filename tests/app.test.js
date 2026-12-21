@@ -523,3 +523,63 @@ test("full catalogue for discovery, with each person's own usage", async (t) => 
   const bobs = await request(baseUrl, "/api/exercises?all=true", {}, as("bob"));
   assert.deepEqual(bobs.body.usage, {});
 });
+
+test("cardio machines keep the display's numbers and photos of it", async (t) => {
+  const { baseUrl, server } = await startApp(t);
+  const alice = as("alice");
+  const location = await addLocation(baseUrl, alice, "Gym", ["stepper"]);
+  const { response: created, body } = await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "strength", date: "2026-01-01", title: "Stepper", locationId: location.id,
+      exercises: [{ exerciseId: "stepper-climb", sets: [], durationSeconds: 1800, distanceKm: 2.4, calories: 310 }]
+    })
+  }, alice);
+  assert.equal(created.status, 201, JSON.stringify(body));
+  const workout = body.workout;
+  assert.deepEqual(
+    [workout.exercises[0].machine, workout.exercises[0].durationSeconds, workout.exercises[0].distanceKm, workout.exercises[0].calories],
+    [true, 1800, 2.4, 310]
+  );
+
+  // Strength exercises still need a set.
+  const { response: noSets } = await request(baseUrl, "/api/workouts", {
+    method: "POST",
+    body: JSON.stringify({ type: "strength", date: "2026-01-01", locationId: location.id, exercises: [{ exerciseId: "push-up", sets: [] }] })
+  }, alice);
+  assert.equal(noSets.status, 400);
+
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1), Buffer.from([0xff, 0xd9])]);
+  const upload = (identity, bytes = jpeg, type = "image/jpeg") => request(baseUrl,
+    `/api/workouts/${workout.id}/photos?exerciseId=stepper-climb`,
+    { method: "POST", body: bytes, headers: { "Content-Type": type } }, identity);
+  assert.equal((await upload(alice, Buffer.from("not a photo".repeat(20)))).response.status, 400);
+  assert.equal((await upload(alice, jpeg, "image/png")).response.status, 415);
+  assert.equal((await upload(as("bob"))).response.status, 404);
+  const { response: uploaded, body: withPhoto } = await upload(alice);
+  assert.equal(uploaded.status, 201);
+  const [photo] = withPhoto.workout.photos;
+  assert.equal(photo.exerciseId, "stepper-climb");
+
+  const shown = await fetch(`${baseUrl}${photo.url}`, { headers: alice });
+  assert.equal(shown.status, 200);
+  assert.equal(shown.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(Buffer.from(await shown.arrayBuffer()), jpeg);
+  assert.equal((await fetch(`${baseUrl}${photo.url}`, { headers: as("bob") })).status, 404);
+
+  // Editing the workout keeps its photos.
+  const { body: edited } = await request(baseUrl, `/api/workouts/${workout.id}`, {
+    method: "PUT",
+    body: JSON.stringify({ type: "strength", date: "2026-01-01", locationId: location.id,
+      exercises: [{ exerciseId: "stepper-climb", durationSeconds: 1500 }] })
+  }, alice);
+  assert.equal(edited.workout.photos.length, 1);
+  assert.equal(edited.workout.exercises[0].durationSeconds, 1500);
+
+  const metrics = await (await fetch(`${await listen(createMetricsServer(server), t)}/metrics`)).text();
+  assert.match(metrics, /homelab_workout_photos 1/);
+
+  const { response: deleted } = await request(baseUrl, `/api/workouts/${workout.id}`, { method: "DELETE" }, alice);
+  assert.equal(deleted.status, 204);
+  assert.equal((await fetch(`${baseUrl}${photo.url}`, { headers: alice })).status, 404);
+});

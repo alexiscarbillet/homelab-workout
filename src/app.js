@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import { readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -15,6 +15,11 @@ const MAX_EXERCISES = 20;
 const MAX_SETS = 40;
 const MAX_INTERVALS = 100;
 const MAX_PROGRAMS = 100;
+// Photos (a machine's display, for example): JPEG only, re-encoded by the page to at most 2000 px.
+const MAX_PHOTO_UPLOAD = 4 * 1024 * 1024;
+const MAX_PHOTOS_PER_WORKOUT = 12;
+const DEFAULT_MAX_PHOTO_BYTES = 700 * 1024 * 1024;
+const PHOTO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EQUIPMENT_OPTIONS = new Set([
   "barbell", "bench", "dumbbell", "kettlebell", "pull-up bar",
   "parallel bars", "resistance band", "rowing machine", "squat rack", "stepper", "treadmill"
@@ -100,7 +105,7 @@ function sendStatic(response, pathname, request) {
     "Cache-Control": "no-cache",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
     "ETag": etag,
     "Vary": "Accept-Encoding"
   };
@@ -185,6 +190,51 @@ function readJson(request) {
       } catch {
         rejectBody(new HttpError(400, "Request body must contain valid JSON."));
       }
+    });
+    request.on("error", rejectBody);
+  });
+}
+
+function readPhoto(request) {
+  return new Promise((resolveBody, rejectBody) => {
+    const contentType = (request.headers["content-type"] ?? "").toLowerCase();
+    if (!contentType.startsWith("image/jpeg")) {
+      request.resume();
+      rejectBody(new HttpError(415, "Send the photo as a JPEG image."));
+      return;
+    }
+    if (Number(request.headers["content-length"] ?? 0) > MAX_PHOTO_UPLOAD) {
+      request.resume();
+      rejectBody(new HttpError(413, "The photo is too large (4 MB at most)."));
+      return;
+    }
+    const chunks = [];
+    let length = 0;
+    let oversized = false;
+    request.on("data", (chunk) => {
+      length += chunk.length;
+      if (length > MAX_PHOTO_UPLOAD) {
+        if (!oversized) {
+          oversized = true;
+          request.resume();
+          rejectBody(new HttpError(413, "The photo is too large (4 MB at most)."));
+        }
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      if (oversized) {
+        return;
+      }
+      const bytes = Buffer.concat(chunks);
+      // A JPEG starts with FF D8 FF and ends with FF D9.
+      if (bytes.length < 100 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff
+        || bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9) {
+        rejectBody(new HttpError(400, "The photo must be a JPEG image."));
+        return;
+      }
+      resolveBody(bytes);
     });
     request.on("error", rejectBody);
   });
@@ -341,11 +391,13 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
       if (!availableIds.has(exercise.exerciseId)) {
         throw new HttpError(400, "That exercise needs equipment not available at this location.");
       }
-      if (!Array.isArray(exercise.sets) || exercise.sets.length < 1 ||
-          exercise.sets.length > MAX_SETS) {
+      const machine = EXERCISE_BY_ID.get(exercise.exerciseId).machine;
+      // A cardio machine may be logged with its display's numbers only, without sets.
+      const sets = exercise.sets ?? [];
+      if (!Array.isArray(sets) || sets.length < (machine ? 0 : 1) || sets.length > MAX_SETS) {
         throw new HttpError(400, `Each exercise needs between 1 and ${MAX_SETS} sets.`);
       }
-      const sets = exercise.sets.map((set) => {
+      const setValues = sets.map((set) => {
         if (!set || typeof set !== "object") {
           throw new HttpError(400, "Each set must include its values.");
         }
@@ -367,7 +419,8 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
         }
         return { weightKg, reps, restSeconds };
       });
-      return { exerciseId: exercise.exerciseId, position, sets };
+      const display = machine ? machineValues(exercise) : { durationSeconds: null, distanceKm: null, calories: null };
+      return { exerciseId: exercise.exerciseId, position, sets: setValues, ...display };
     });
     return { type, date, title, locationId: location?.id ?? null, exercises, intervals: [] };
   }
@@ -400,6 +453,25 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
   return { type, date, title, locationId: location?.id ?? null, exercises: [], intervals };
 }
 
+function optionalNumber(value, { label, max, integer }) {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > max ||
+      (integer && !Number.isInteger(value))) {
+    throw new HttpError(400, `${label} must be ${integer ? "a whole number " : ""}above 0 and at most ${max}, or empty.`);
+  }
+  return value;
+}
+
+function machineValues(exercise) {
+  return {
+    durationSeconds: optionalNumber(exercise.durationSeconds, { label: "Machine time in seconds", max: 86400, integer: true }),
+    distanceKm: optionalNumber(exercise.distanceKm, { label: "Machine distance in km", max: 500 }),
+    calories: optionalNumber(exercise.calories, { label: "Calories", max: 20000, integer: true })
+  };
+}
+
 function normalizeWorkout(database, userId, payload) {
   return normalizeSession(database, userId, payload);
 }
@@ -414,7 +486,8 @@ function normalizeProgram(database, userId, payload) {
     name,
     type: session.type,
     locationId: session.locationId,
-    exercises: session.exercises.map(({ exerciseId, sets }) => ({ exerciseId, sets })),
+    exercises: session.exercises.map(({ exerciseId, sets, durationSeconds, distanceKm, calories }) =>
+      ({ exerciseId, sets, durationSeconds, distanceKm, calories })),
     intervals: session.intervals
   };
 }
@@ -446,7 +519,11 @@ function readProgram(row) {
   const exercises = (definition.exercises ?? []).map((exercise) => ({
     exerciseId: exercise.exerciseId,
     name: EXERCISE_BY_ID.get(exercise.exerciseId)?.name ?? "Unknown exercise",
-    sets: exercise.sets
+    machine: EXERCISE_BY_ID.get(exercise.exerciseId)?.machine ?? false,
+    sets: exercise.sets,
+    durationSeconds: exercise.durationSeconds ?? null,
+    distanceKm: exercise.distanceKm ?? null,
+    calories: exercise.calories ?? null
   }));
   return {
     id: row.id,
@@ -499,12 +576,16 @@ function exerciseUsage(database, userId) {
 
 function readWorkout(database, row) {
   const exercises = database.prepare(`
-    SELECT id, exercise_key, position
+    SELECT id, exercise_key, position, duration_seconds, distance_km, calories
     FROM workout_exercises WHERE workout_id = ? ORDER BY position
   `).all(row.id).map((exercise) => ({
     id: exercise.id,
     exerciseId: exercise.exercise_key,
     name: EXERCISE_BY_ID.get(exercise.exercise_key)?.name ?? "Unknown exercise",
+    machine: EXERCISE_BY_ID.get(exercise.exercise_key)?.machine ?? false,
+    durationSeconds: exercise.duration_seconds,
+    distanceKm: exercise.distance_km,
+    calories: exercise.calories,
     sets: database.prepare(`
       SELECT id, set_number, weight_kg, reps, rest_seconds
       FROM strength_sets WHERE workout_exercise_id = ? ORDER BY set_number
@@ -538,6 +619,13 @@ function readWorkout(database, row) {
     programId: row.program_id ?? null,
     exercises,
     intervals,
+    photos: database.prepare(`
+      SELECT id, exercise_key FROM workout_photos WHERE workout_id = ? ORDER BY created_at, id
+    `).all(row.id).map((photo) => ({
+      id: photo.id,
+      exerciseId: photo.exercise_key,
+      url: `/api/photos/${photo.id}`
+    })),
     totals: {
       distanceKm: Number(distanceKm.toFixed(3)),
       activeSeconds,
@@ -580,9 +668,13 @@ function insertWorkout(database, userId, workout, workoutId, timestamp) {
     workoutId, userId, workout.locationId, workout.type,
     workout.date, workout.title, workout.programId ?? null, timestamp, timestamp
   );
+  insertContent(database, workout, workoutId);
+}
+
+function insertContent(database, workout, workoutId) {
   const insertExercise = database.prepare(`
-    INSERT INTO workout_exercises(id, workout_id, exercise_key, position)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO workout_exercises(id, workout_id, exercise_key, position, duration_seconds, distance_km, calories)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
   const insertSet = database.prepare(`
     INSERT INTO strength_sets(id, workout_exercise_id, set_number, weight_kg, reps, rest_seconds)
@@ -590,7 +682,8 @@ function insertWorkout(database, userId, workout, workoutId, timestamp) {
   `);
   for (const exercise of workout.exercises) {
     const exerciseId = randomUUID();
-    insertExercise.run(exerciseId, workoutId, exercise.exerciseId, exercise.position);
+    insertExercise.run(exerciseId, workoutId, exercise.exerciseId, exercise.position,
+      exercise.durationSeconds ?? null, exercise.distanceKm ?? null, exercise.calories ?? null);
     exercise.sets.forEach((set, index) => {
       insertSet.run(randomUUID(), exerciseId, index + 1, set.weightKg, set.reps, set.restSeconds);
     });
@@ -618,31 +711,7 @@ function replaceWorkout(database, userId, workout, workoutId, timestamp) {
   );
   database.prepare("DELETE FROM workout_exercises WHERE workout_id = ?").run(workoutId);
   database.prepare("DELETE FROM run_intervals WHERE workout_id = ?").run(workoutId);
-  const insertExercise = database.prepare(`
-    INSERT INTO workout_exercises(id, workout_id, exercise_key, position)
-    VALUES (?, ?, ?, ?)
-  `);
-  const insertSet = database.prepare(`
-    INSERT INTO strength_sets(id, workout_exercise_id, set_number, weight_kg, reps, rest_seconds)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  for (const exercise of workout.exercises) {
-    const exerciseId = randomUUID();
-    insertExercise.run(exerciseId, workoutId, exercise.exerciseId, exercise.position);
-    exercise.sets.forEach((set, index) => {
-      insertSet.run(randomUUID(), exerciseId, index + 1, set.weightKg, set.reps, set.restSeconds);
-    });
-  }
-  const insertInterval = database.prepare(`
-    INSERT INTO run_intervals(id, workout_id, interval_number, distance_km, active_seconds, rest_seconds)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
-  workout.intervals.forEach((interval, index) => {
-    insertInterval.run(
-      randomUUID(), workoutId, index + 1,
-      interval.distanceKm, interval.activeSeconds, interval.restSeconds
-    );
-  });
+  insertContent(database, workout, workoutId);
 }
 
 function fileSizeOrZero(path) {
@@ -670,6 +739,7 @@ function metricsText(database, dbPath) {
   const programs = database.prepare("SELECT COUNT(*) AS count FROM programs").get().count;
   const dbSize = dbPath === ":memory:" ? 0 : fileSizeOrZero(resolve(dbPath));
   const walSize = dbPath === ":memory:" ? 0 : fileSizeOrZero(resolve(`${dbPath}-wal`));
+  const photos = database.prepare("SELECT COUNT(*) AS count, COALESCE(SUM(bytes), 0) AS bytes FROM workout_photos").get();
   return [
     "# HELP homelab_workout_sessions_total Number of saved workout sessions.",
     "# TYPE homelab_workout_sessions_total gauge",
@@ -686,6 +756,12 @@ function metricsText(database, dbPath) {
     "# HELP homelab_workout_programs_total Number of saved workout programs.",
     "# TYPE homelab_workout_programs_total gauge",
     `homelab_workout_programs_total ${programs}`,
+    "# HELP homelab_workout_photos Photos attached to workouts.",
+    "# TYPE homelab_workout_photos gauge",
+    `homelab_workout_photos ${photos.count}`,
+    "# HELP homelab_workout_photo_bytes Size of the photos attached to workouts.",
+    "# TYPE homelab_workout_photo_bytes gauge",
+    `homelab_workout_photo_bytes ${photos.bytes}`,
     "# HELP homelab_workout_db_up Whether the workout database is responding.",
     "# TYPE homelab_workout_db_up gauge",
     "homelab_workout_db_up 1",
@@ -731,9 +807,13 @@ export function createMetricsServer(app) {
 export function createApp({
   dbPath = defaultDatabasePath(),
   env = process.env,
-  clock = () => new Date()
+  clock = () => new Date(),
+  photosDir = env.PHOTOS_DIR || join(dirname(resolve(dbPath === ":memory:" ? "./data/workout.sqlite" : dbPath)), "photos")
 } = {}) {
   const database = createDatabase(dbPath);
+  mkdirSync(photosDir, { recursive: true });
+  const photoFile = (id) => join(photosDir, `${id}.jpg`);
+  const maxPhotoBytes = Number(env.MAX_PHOTO_BYTES) > 0 ? Number(env.MAX_PHOTO_BYTES) : DEFAULT_MAX_PHOTO_BYTES;
   const separateMetrics = Boolean(env.METRICS_PORT);
 
   const server = createServer(async (request, response) => {
@@ -982,12 +1062,82 @@ export function createApp({
         });
       }
       if (workoutId && request.method === "DELETE") {
+        const photoIds = database.prepare("SELECT id FROM workout_photos WHERE workout_id = ? AND user_id = ?")
+          .all(workoutId, user.id).map((photo) => photo.id);
         const result = database.prepare("DELETE FROM workouts WHERE id = ? AND user_id = ?")
           .run(workoutId, user.id);
         if (result.changes === 0) {
           throw new HttpError(404, "Workout not found.");
         }
+        for (const id of photoIds) {
+          rmSync(photoFile(id), { force: true });
+        }
         return sendNoContent(response);
+      }
+
+      const photoWorkoutId = routeId(pathname, /^\/api\/workouts\/([^/]+)\/photos$/);
+      if (photoWorkoutId && request.method === "POST") {
+        const workout = findWorkout(database, user.id, photoWorkoutId);
+        if (!workout) {
+          request.resume();
+          throw new HttpError(404, "Workout not found.");
+        }
+        const exerciseKey = url.searchParams.get("exerciseId") || null;
+        if (exerciseKey && !EXERCISE_BY_ID.has(exerciseKey)) {
+          request.resume();
+          throw new HttpError(400, "Choose a listed exercise for the photo.");
+        }
+        if (workout.photos.length >= MAX_PHOTOS_PER_WORKOUT) {
+          request.resume();
+          throw new HttpError(400, `A workout keeps at most ${MAX_PHOTOS_PER_WORKOUT} photos.`);
+        }
+        const used = database.prepare("SELECT COALESCE(SUM(bytes), 0) AS bytes FROM workout_photos").get().bytes;
+        if (used >= maxPhotoBytes) {
+          request.resume();
+          throw new HttpError(507, "The space for photos is full: delete some old ones first.");
+        }
+        const bytes = await readPhoto(request);
+        const id = randomUUID();
+        const temporary = `${photoFile(id)}.part`;
+        writeFileSync(temporary, bytes);
+        renameSync(temporary, photoFile(id));
+        database.prepare(`
+          INSERT INTO workout_photos(id, user_id, workout_id, exercise_key, bytes, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(id, user.id, photoWorkoutId, exerciseKey, bytes.length, clock().toISOString());
+        return sendJson(response, 201, { workout: findWorkout(database, user.id, photoWorkoutId) });
+      }
+
+      const photoId = routeId(pathname, /^\/api\/photos\/([^/]+)$/);
+      if (photoId && (request.method === "GET" || request.method === "DELETE")) {
+        const photo = PHOTO_ID.test(photoId) && database.prepare(
+          "SELECT id, workout_id FROM workout_photos WHERE id = ? AND user_id = ?"
+        ).get(photoId, user.id);
+        if (!photo) {
+          throw new HttpError(404, "Photo not found.");
+        }
+        if (request.method === "DELETE") {
+          database.prepare("DELETE FROM workout_photos WHERE id = ?").run(photo.id);
+          rmSync(photoFile(photo.id), { force: true });
+          return sendJson(response, 200, { workout: findWorkout(database, user.id, photo.workout_id) });
+        }
+        let bytes;
+        try {
+          bytes = readFileSync(photoFile(photo.id));
+        } catch (error) {
+          if (error.code === "ENOENT") {
+            throw new HttpError(404, "Photo not found.");
+          }
+          throw error;
+        }
+        response.writeHead(200, {
+          "Content-Type": "image/jpeg",
+          "Content-Length": bytes.length,
+          "Cache-Control": "private, max-age=604800, immutable",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          "X-Content-Type-Options": "nosniff"
+        });
+        return response.end(bytes);
       }
 
       throw new HttpError(404, "Route not found.");

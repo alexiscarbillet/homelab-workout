@@ -91,6 +91,18 @@
                   </div>
                   <button class="button button-secondary" id="add-exercise" type="button">Add exercise</button>
                 </div>
+                <div class="builder-filters" id="builder-filters">
+                  <label>Name
+                    <input id="builder-search" type="search" placeholder="e.g. stepper, row, curl" autocomplete="off">
+                  </label>
+                  <label>Machine
+                    <select id="builder-equipment"><option value="">Any equipment</option></select>
+                  </label>
+                  <label>Body part
+                    <select id="builder-muscle"><option value="">Any muscle</option></select>
+                  </label>
+                  <p class="form-hint builder-filter-count" id="builder-filter-count" aria-live="polite"></p>
+                </div>
                 <div class="builder-list" id="exercise-list"></div>
                 <p class="empty-note" id="no-exercises" hidden>No exercises match this location yet. Update its equipment below.</p>
               </section>

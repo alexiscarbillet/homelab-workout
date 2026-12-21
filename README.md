@@ -14,6 +14,14 @@ and gym locations.
 - Log strength sessions with multiple exercises and independently entered
   weight, repetitions, and rest time for every set. An in-page rest timer can
   be started from each set.
+- Cardio machines (stepper, treadmill, rowing machine) are logged with what
+  their display shows: time, distance and calories, all optional, with or
+  without sets. Photos (of the display, for example) can be added to them: the
+  page shrinks each to at most 2000 px JPEG without the camera's metadata and
+  sends it once the workout is saved. Up to 12 photos a workout; they stay
+  when the workout is edited and are deleted with it.
+- When building a session, filter the exercise lists by name, machine and
+  body part; "Add exercise" then picks the first match.
 - Log running intervals with distance in kilometres and moving/rest time in
   seconds. Session totals and average moving pace are calculated automatically.
 - Programs: save a session you repeat (strength exercises with their sets, or
@@ -47,7 +55,9 @@ DEV_IDENTITY=member:alice npm start
 Open [http://localhost:8080](http://localhost:8080). The default database is
 `./data/workout.sqlite`; set `PORT`, `HOST`, or `DB_PATH` to override the
 server port, bind address, or database file location. With `METRICS_PORT`
-set, `/metrics` is served only on that port.
+set, `/metrics` is served only on that port. Photos are kept as JPEG files in
+`photos/` next to the database (`PHOTOS_DIR` to change it), up to
+`MAX_PHOTO_BYTES` in all (700 MB by default).
 
 Run the API tests with `npm test`.
 
@@ -87,7 +97,8 @@ The diagram (`public/body-map.js`) draws one shape per muscle group of
 
 - `GET /healthz` checks service/database health; `GET /metrics` exposes
   aggregate workout and location counts plus database availability, size, WAL
-  size, and query duration, plus `homelab_authz_denied_total`. Metrics have no
+  size, and query duration, the number and size of photos, plus
+  `homelab_authz_denied_total`. Metrics have no
   user or workout labels.
 - `GET /api/me` returns the person and role from the certificate. Workout APIs
   answer 401 without a personal certificate.
@@ -100,12 +111,16 @@ The diagram (`public/body-map.js`) draws one shape per muscle group of
   each exercise.
 - `GET/POST /api/workouts`, `GET/PUT/DELETE /api/workouts/:id` list and manage
   that user's strength and running sessions. A new workout may name the
-  `programId` it was adjusted from.
+  `programId` it was adjusted from. A cardio machine exercise takes optional
+  `durationSeconds`, `distanceKm` and `calories`, and may have no sets.
+- `POST /api/workouts/:id/photos?exerciseId=:exercise` adds a JPEG photo
+  (`Content-Type: image/jpeg`, 4 MB at most); `GET /api/photos/:id` serves it
+  to its owner only, and `DELETE /api/photos/:id` removes it.
 - `GET/POST /api/programs`, `GET/PUT/DELETE /api/programs/:id` manage that
   user's programs; `POST /api/programs/:id/log` logs one as a workout.
 
 The container runs as UID/GID `1000:1000`, listens on port `8080`, and stores
-the database under `/data`. Mount persistent storage at `/data`. Restrict
+the database and the photos under `/data`. Mount persistent storage at `/data`. Restrict
 access at the trusted network/Ingress layer and enforce the homelab's mTLS
 policy. Structured error logs omit workout details and user identifiers. SQLite
 contents are not encrypted by the app; protect storage with host encryption and
