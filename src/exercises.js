@@ -298,10 +298,37 @@ export const EXERCISES = [
   { id: "treadmill-incline-walk", name: "Treadmill incline walk", category: "Cardio", equipment: ["treadmill"], primaryMuscles: ["glutes", "calves", "hamstrings"], secondaryMuscles: ["quads", "hip flexors"], instructions: "Set a challenging incline and brisk pace without holding onto the handrails; drive smoothly through your glutes and calves." }
 ];
 
-// Cardio machines (stepper, treadmill, rowing machine): logged with time, distance and calories
-// read on the machine's display, and photos of it, instead of (or as well as) sets.
+// What a cardio machine's display shows, field by field. All are optional numbers; "format"
+// writes a value in the history ("2400 steps").
+export const METRIC_FIELDS = {
+  minutes: { label: "Time", unit: "min", step: 0.5, max: 1440, format: "{} min" },
+  distanceKm: { label: "Distance", unit: "km", step: 0.01, max: 500, format: "{} km" },
+  distanceMeters: { label: "Distance", unit: "m", step: 1, max: 100000, integer: true, format: "{} m" },
+  steps: { label: "Steps", unit: "", step: 1, max: 200000, integer: true, format: "{} steps" },
+  floors: { label: "Floors", unit: "", step: 1, max: 5000, integer: true, format: "{} floors" },
+  speedKmh: { label: "Average speed", unit: "km/h", step: 0.1, max: 40, format: "{} km/h" },
+  inclinePercent: { label: "Incline", unit: "%", step: 0.5, max: 40, format: "{}% incline" },
+  strokeRate: { label: "Stroke rate", unit: "/min", step: 1, max: 80, integer: true, format: "{} strokes/min" },
+  calories: { label: "Calories", unit: "kcal", step: 1, max: 20000, integer: true, format: "{} kcal" },
+  heartRate: { label: "Average heart rate", unit: "bpm", step: 1, max: 250, integer: true, format: "{} bpm" }
+};
+
+// The fields each machine has, in the order of its display.
+export const MACHINE_FIELDS = {
+  stepper: ["minutes", "steps", "floors", "calories", "heartRate"],
+  treadmill: ["minutes", "distanceKm", "speedKmh", "inclinePercent", "calories", "heartRate"],
+  "rowing machine": ["minutes", "distanceMeters", "strokeRate", "calories", "heartRate"]
+};
+
+// Cardio machines are logged with what their display shows (and photos of it), with or without
+// sets. Each machine exercise carries its fields, so the page draws them.
 for (const exercise of EXERCISES) {
-  exercise.machine = exercise.category === "Cardio" && exercise.equipment.some((name) => name !== "bodyweight");
+  const machine = exercise.category === "Cardio"
+    ? exercise.equipment.find((name) => MACHINE_FIELDS[name]) : undefined;
+  exercise.machine = Boolean(machine);
+  if (machine) {
+    exercise.metricFields = MACHINE_FIELDS[machine].map((key) => ({ key, ...METRIC_FIELDS[key] }));
+  }
 }
 
 export function exercisesForEquipment(equipment) {

@@ -123,11 +123,37 @@ export function createDatabase(dbPath = defaultDatabasePath()) {
     database.exec("ALTER TABLE workouts ADD COLUMN program_id TEXT");
   }
   database.exec("CREATE INDEX IF NOT EXISTS workouts_program_idx ON workouts(program_id, date DESC)");
-  // Cardio machines: what the display showed. Added 2026-12-21.
+  // Cardio machines: what the display showed, as JSON ({"minutes": 30, "steps": 2400, ...}; the
+  // fields are in src/exercises.js). Added 2026-12-21; the first version that day had three
+  // columns (time, distance, calories), moved into the JSON here.
   const exerciseColumns = database.prepare("PRAGMA table_info(workout_exercises)").all().map((column) => column.name);
-  for (const [name, type] of [["duration_seconds", "INTEGER"], ["distance_km", "REAL"], ["calories", "INTEGER"]]) {
-    if (!exerciseColumns.includes(name)) {
-      database.exec(`ALTER TABLE workout_exercises ADD COLUMN ${name} ${type}`);
+  if (!exerciseColumns.includes("machine_metrics")) {
+    database.exec("ALTER TABLE workout_exercises ADD COLUMN machine_metrics TEXT CHECK(machine_metrics IS NULL OR json_valid(machine_metrics))");
+  }
+  if (exerciseColumns.includes("duration_seconds")) {
+    database.exec("BEGIN");
+    try {
+      const update = database.prepare("UPDATE workout_exercises SET machine_metrics = ? WHERE id = ?");
+      for (const row of database.prepare(`
+        SELECT id, exercise_key, duration_seconds, distance_km, calories FROM workout_exercises
+        WHERE duration_seconds IS NOT NULL OR distance_km IS NOT NULL OR calories IS NOT NULL
+      `).all()) {
+        const metrics = {};
+        if (row.duration_seconds !== null) metrics.minutes = Math.round(row.duration_seconds / 6) / 10;
+        if (row.distance_km !== null) {
+          if (row.exercise_key === "rowing-machine") metrics.distanceMeters = Math.round(row.distance_km * 1000);
+          else metrics.distanceKm = row.distance_km;
+        }
+        if (row.calories !== null) metrics.calories = row.calories;
+        update.run(JSON.stringify(metrics), row.id);
+      }
+      for (const column of ["duration_seconds", "distance_km", "calories"]) {
+        database.exec(`ALTER TABLE workout_exercises DROP COLUMN ${column}`);
+      }
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
     }
   }
   // Photos of a session (a machine's display, for example), kept as JPEG files next to the

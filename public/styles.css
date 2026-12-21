@@ -201,7 +201,7 @@ code { overflow-wrap: anywhere; }
 .set-list { display: grid; gap: 8px; }
 .machine-block { display: grid; gap: 10px; margin-top: 10px; }
 .set-list:empty + .machine-block { margin-top: 0; }
-.machine-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.machine-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
 .machine-fields input { padding: 8px 9px; font-size: .82rem; }
 .machine-photos { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .photo-pick { position: relative; cursor: pointer; }
@@ -409,16 +409,45 @@ code { overflow-wrap: anywhere; }
 .explore-filters .check-field { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .check-field input { width: auto; accent-color: #29704a; }
 .filter-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.builder-filters {
+.exercise-picker {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px solid light-dark(#cfe3d6, #3c5a47);
+  border-radius: 12px;
+  background: light-dark(#f4faf6, #1d2a22);
 }
-.builder-filters > label { display: grid; gap: 6px; }
-.builder-filter-count { grid-column: 1 / -1; margin: 0; }
-@media (max-width: 640px) {
-  .builder-filters { grid-template-columns: 1fr; }
+.picker-label { font-weight: 700; font-size: .85rem; }
+.picker-results {
+  display: grid;
+  grid-auto-rows: max-content;
+  gap: 6px;
+  max-height: min(360px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.picker-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  height: auto;
+  line-height: 1.35;
+  min-height: 44px;
+  padding: 8px 11px;
+  border: 1px solid light-dark(#dfe5df, #3f463f);
+  border-radius: 9px;
+  background: light-dark(#fff, #222620);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.picker-result:hover, .picker-result:focus-visible { border-color: light-dark(#29704a, #7fd1a3); }
+.picker-result strong { font-size: .88rem; }
+.picker-meta { color: light-dark(#5a6961, #a9b8b0); font-size: .76rem; }
+.picker-actions { display: flex; justify-content: flex-end; }
 }
 .exercise-results { display: grid; gap: 10px; }
 .exercise-result {

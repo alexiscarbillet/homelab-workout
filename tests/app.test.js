@@ -532,15 +532,23 @@ test("cardio machines keep the display's numbers and photos of it", async (t) =>
     method: "POST",
     body: JSON.stringify({
       type: "strength", date: "2026-01-01", title: "Stepper", locationId: location.id,
-      exercises: [{ exerciseId: "stepper-climb", sets: [], durationSeconds: 1800, distanceKm: 2.4, calories: 310 }]
+      exercises: [{ exerciseId: "stepper-climb", sets: [], metrics: { minutes: 30, steps: 2400, floors: 60, calories: 310 } }]
     })
   }, alice);
   assert.equal(created.status, 201, JSON.stringify(body));
   const workout = body.workout;
-  assert.deepEqual(
-    [workout.exercises[0].machine, workout.exercises[0].durationSeconds, workout.exercises[0].distanceKm, workout.exercises[0].calories],
-    [true, 1800, 2.4, 310]
-  );
+  assert.equal(workout.exercises[0].machine, true);
+  assert.deepEqual(workout.exercises[0].metrics, { minutes: 30, steps: 2400, floors: 60, calories: 310 });
+
+  // Each machine has its own fields: a stepper has no incline, and values stay in range.
+  for (const metrics of [{ inclinePercent: 3 }, { steps: 2.5 }, { heartRate: 400 }]) {
+    const { response: wrong } = await request(baseUrl, "/api/workouts", {
+      method: "POST",
+      body: JSON.stringify({ type: "strength", date: "2026-01-01", locationId: location.id,
+        exercises: [{ exerciseId: "stepper-climb", metrics }] })
+    }, alice);
+    assert.equal(wrong.status, 400, JSON.stringify(metrics));
+  }
 
   // Strength exercises still need a set.
   const { response: noSets } = await request(baseUrl, "/api/workouts", {
@@ -571,10 +579,10 @@ test("cardio machines keep the display's numbers and photos of it", async (t) =>
   const { body: edited } = await request(baseUrl, `/api/workouts/${workout.id}`, {
     method: "PUT",
     body: JSON.stringify({ type: "strength", date: "2026-01-01", locationId: location.id,
-      exercises: [{ exerciseId: "stepper-climb", durationSeconds: 1500 }] })
+      exercises: [{ exerciseId: "stepper-climb", metrics: { minutes: 25 } }] })
   }, alice);
   assert.equal(edited.workout.photos.length, 1);
-  assert.equal(edited.workout.exercises[0].durationSeconds, 1500);
+  assert.deepEqual(edited.workout.exercises[0].metrics, { minutes: 25 });
 
   const metrics = await (await fetch(`${await listen(createMetricsServer(server), t)}/metrics`)).text();
   assert.match(metrics, /homelab_workout_photos 1/);

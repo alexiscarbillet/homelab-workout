@@ -65,21 +65,28 @@
               <div class="form-grid">
                 <label>Session type
                   <select id="workout-type">
-                    <option value="strength">Strength</option>
                     <option value="run">Run</option>
+                    <option value="program">Program</option>
+                    <option value="strength">Custom</option>
                   </select>
                 </label>
                 <label id="date-field">Date
                   <input id="workout-date" type="date" required>
                 </label>
-                <label class="wide-field"><span id="title-label">Title</span>
-                  <input id="workout-title" maxlength="100" placeholder="Optional session name">
+                <label class="wide-field" id="program-field" hidden>Program
+                  <select id="workout-program">
+                    <option value="">Choose a program</option>
+                  </select>
+                  <span class="form-hint" id="no-programs-hint" hidden>No program yet: save a custom session with "Save as program", or create one in Programs.</span>
                 </label>
                 <label class="wide-field" id="location-field">Location
                   <select id="workout-location" required>
                     <option value="">Choose a saved location</option>
                   </select>
-                  <span class="form-hint" id="no-location-hint" hidden>Strength sessions need a location. <button class="link-button" id="go-locations" type="button">Add one in Locations &amp; gear</button></span>
+                  <span class="form-hint" id="no-location-hint" hidden>Custom sessions need a location. <button class="link-button" id="go-locations" type="button">Add one in Locations &amp; gear</button></span>
+                </label>
+                <label class="wide-field"><span id="title-label">Title</span>
+                  <input id="workout-title" maxlength="100" placeholder="Optional session name">
                 </label>
               </div>
 
@@ -91,17 +98,12 @@
                   </div>
                   <button class="button button-secondary" id="add-exercise" type="button">Add exercise</button>
                 </div>
-                <div class="builder-filters" id="builder-filters">
-                  <label>Name
-                    <input id="builder-search" type="search" placeholder="e.g. stepper, row, curl" autocomplete="off">
-                  </label>
-                  <label>Machine
-                    <select id="builder-equipment"><option value="">Any equipment</option></select>
-                  </label>
-                  <label>Body part
-                    <select id="builder-muscle"><option value="">Any muscle</option></select>
-                  </label>
-                  <p class="form-hint builder-filter-count" id="builder-filter-count" aria-live="polite"></p>
+                <div class="exercise-picker" id="exercise-picker" hidden>
+                  <label class="picker-label" for="picker-search">Find an exercise</label>
+                  <input id="picker-search" type="search" placeholder="An exercise, a machine or a muscle: curl, stepper, triceps" autocomplete="off" enterkeyhint="done">
+                  <p class="form-hint" id="picker-count" aria-live="polite"></p>
+                  <div class="picker-results" id="picker-results"></div>
+                  <div class="picker-actions"><button class="button button-quiet" id="picker-close" type="button">Close</button></div>
                 </div>
                 <div class="builder-list" id="exercise-list"></div>
                 <p class="empty-note" id="no-exercises" hidden>No exercises match this location yet. Update its equipment below.</p>
@@ -202,7 +204,7 @@
               <div id="week-map"></div>
               <div>
                 <h3>Muscles this week</h3>
-                <p class="form-hint">Strength sets of the last 7 days: the stronger the green, the more sets (a muscle that only helps counts half).</p>
+                <p class="form-hint">Sets of the last 7 days: the stronger the green, the more sets (a muscle that only helps counts half).</p>
                 <ol class="week-list" id="week-list"></ol>
                 <p class="form-hint" id="week-rested"></p>
               </div>

@@ -7,7 +7,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { createDatabase, defaultDatabasePath } from "./database.js";
 import { authzMetrics, identityFromRequest, recordDenied } from "./identity.js";
-import { EXERCISES, MUSCLES, exercisesForEquipment } from "./exercises.js";
+import { EXERCISES, METRIC_FIELDS, MUSCLES, exercisesForEquipment } from "./exercises.js";
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_EQUIPMENT = 40;
@@ -351,7 +351,7 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
   const date = program ? null : validateDate(payload.date);
   const title = typeof payload.title === "string" && payload.title.trim()
     ? payload.title.trim()
-    : type === "strength" ? "Strength session" : "Run";
+    : type === "strength" ? "Workout" : "Run";
   if (payload.title !== undefined && payload.title !== null && typeof payload.title !== "string") {
     throw new HttpError(400, "Workout title must be text.");
   }
@@ -373,7 +373,7 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
     }
   }
   if (type === "strength" && !location && !program) {
-    throw new HttpError(400, "Strength sessions need a saved location.");
+    throw new HttpError(400, "Custom sessions need a saved location.");
   }
 
   if (type === "strength") {
@@ -419,8 +419,8 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
         }
         return { weightKg, reps, restSeconds };
       });
-      const display = machine ? machineValues(exercise) : { durationSeconds: null, distanceKm: null, calories: null };
-      return { exerciseId: exercise.exerciseId, position, sets: setValues, ...display };
+      const metrics = machine ? machineMetrics(EXERCISE_BY_ID.get(exercise.exerciseId), exercise) : null;
+      return { exerciseId: exercise.exerciseId, position, sets: setValues, metrics };
     });
     return { type, date, title, locationId: location?.id ?? null, exercises, intervals: [] };
   }
@@ -453,23 +453,39 @@ function normalizeSession(database, userId, payload, { program = false } = {}) {
   return { type, date, title, locationId: location?.id ?? null, exercises: [], intervals };
 }
 
-function optionalNumber(value, { label, max, integer }) {
-  if (value === null || value === undefined || value === "") {
-    return null;
-  }
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > max ||
-      (integer && !Number.isInteger(value))) {
-    throw new HttpError(400, `${label} must be ${integer ? "a whole number " : ""}above 0 and at most ${max}, or empty.`);
-  }
-  return value;
+// The first version (2026-12-21) sent time, distance and calories as their own keys; programs
+// saved then still hold them.
+function legacyMetrics(exercise) {
+  const metrics = {};
+  if (typeof exercise.durationSeconds === "number") metrics.minutes = Math.round(exercise.durationSeconds / 6) / 10;
+  if (typeof exercise.distanceKm === "number") metrics.distanceKm = exercise.distanceKm;
+  if (typeof exercise.calories === "number") metrics.calories = exercise.calories;
+  return metrics;
 }
 
-function machineValues(exercise) {
-  return {
-    durationSeconds: optionalNumber(exercise.durationSeconds, { label: "Machine time in seconds", max: 86400, integer: true }),
-    distanceKm: optionalNumber(exercise.distanceKm, { label: "Machine distance in km", max: 500 }),
-    calories: optionalNumber(exercise.calories, { label: "Calories", max: 20000, integer: true })
-  };
+// What the machine's display showed: only the fields of that machine, each a number in range.
+function machineMetrics(catalogueExercise, exercise) {
+  const allowed = new Set(catalogueExercise.metricFields.map((field) => field.key));
+  // Old saved values keep only what this machine has; values sent now must all belong to it.
+  const given = exercise.metrics ?? Object.fromEntries(
+    Object.entries(legacyMetrics(exercise)).filter(([key]) => allowed.has(key)));
+  if (!given || typeof given !== "object" || Array.isArray(given)) {
+    throw new HttpError(400, "Machine values must be an object.");
+  }
+  const metrics = {};
+  for (const [key, value] of Object.entries(given)) {
+    if (value === null || value === undefined || value === "") continue;
+    if (!allowed.has(key)) {
+      throw new HttpError(400, `${catalogueExercise.name} has no "${key}" value.`);
+    }
+    const field = METRIC_FIELDS[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || value > field.max ||
+        (field.integer && !Number.isInteger(value))) {
+      throw new HttpError(400, `${field.label} must be ${field.integer ? "a whole number " : ""}above 0 and at most ${field.max}, or empty.`);
+    }
+    metrics[key] = value;
+  }
+  return Object.keys(metrics).length ? metrics : null;
 }
 
 function normalizeWorkout(database, userId, payload) {
@@ -486,8 +502,7 @@ function normalizeProgram(database, userId, payload) {
     name,
     type: session.type,
     locationId: session.locationId,
-    exercises: session.exercises.map(({ exerciseId, sets, durationSeconds, distanceKm, calories }) =>
-      ({ exerciseId, sets, durationSeconds, distanceKm, calories })),
+    exercises: session.exercises.map(({ exerciseId, sets, metrics }) => ({ exerciseId, sets, metrics })),
     intervals: session.intervals
   };
 }
@@ -521,9 +536,7 @@ function readProgram(row) {
     name: EXERCISE_BY_ID.get(exercise.exerciseId)?.name ?? "Unknown exercise",
     machine: EXERCISE_BY_ID.get(exercise.exerciseId)?.machine ?? false,
     sets: exercise.sets,
-    durationSeconds: exercise.durationSeconds ?? null,
-    distanceKm: exercise.distanceKm ?? null,
-    calories: exercise.calories ?? null
+    metrics: exercise.metrics ?? (Object.keys(legacyMetrics(exercise)).length ? legacyMetrics(exercise) : null)
   }));
   return {
     id: row.id,
@@ -576,16 +589,14 @@ function exerciseUsage(database, userId) {
 
 function readWorkout(database, row) {
   const exercises = database.prepare(`
-    SELECT id, exercise_key, position, duration_seconds, distance_km, calories
+    SELECT id, exercise_key, position, machine_metrics
     FROM workout_exercises WHERE workout_id = ? ORDER BY position
   `).all(row.id).map((exercise) => ({
     id: exercise.id,
     exerciseId: exercise.exercise_key,
     name: EXERCISE_BY_ID.get(exercise.exercise_key)?.name ?? "Unknown exercise",
     machine: EXERCISE_BY_ID.get(exercise.exercise_key)?.machine ?? false,
-    durationSeconds: exercise.duration_seconds,
-    distanceKm: exercise.distance_km,
-    calories: exercise.calories,
+    metrics: exercise.machine_metrics ? JSON.parse(exercise.machine_metrics) : null,
     sets: database.prepare(`
       SELECT id, set_number, weight_kg, reps, rest_seconds
       FROM strength_sets WHERE workout_exercise_id = ? ORDER BY set_number
@@ -673,8 +684,8 @@ function insertWorkout(database, userId, workout, workoutId, timestamp) {
 
 function insertContent(database, workout, workoutId) {
   const insertExercise = database.prepare(`
-    INSERT INTO workout_exercises(id, workout_id, exercise_key, position, duration_seconds, distance_km, calories)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO workout_exercises(id, workout_id, exercise_key, position, machine_metrics)
+    VALUES (?, ?, ?, ?, ?)
   `);
   const insertSet = database.prepare(`
     INSERT INTO strength_sets(id, workout_exercise_id, set_number, weight_kg, reps, rest_seconds)
@@ -683,7 +694,7 @@ function insertContent(database, workout, workoutId) {
   for (const exercise of workout.exercises) {
     const exerciseId = randomUUID();
     insertExercise.run(exerciseId, workoutId, exercise.exerciseId, exercise.position,
-      exercise.durationSeconds ?? null, exercise.distanceKm ?? null, exercise.calories ?? null);
+      exercise.metrics ? JSON.stringify(exercise.metrics) : null);
     exercise.sets.forEach((set, index) => {
       insertSet.run(randomUUID(), exerciseId, index + 1, set.weightKg, set.reps, set.restSeconds);
     });

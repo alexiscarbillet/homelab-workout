@@ -14,14 +14,19 @@ and gym locations.
 - Log strength sessions with multiple exercises and independently entered
   weight, repetitions, and rest time for every set. An in-page rest timer can
   be started from each set.
-- Cardio machines (stepper, treadmill, rowing machine) are logged with what
-  their display shows: time, distance and calories, all optional, with or
-  without sets. Photos (of the display, for example) can be added to them: the
+- A session is a Run (intervals, outside or at a location), a Program (a saved
+  program, filled in to adjust before saving) or Custom (exercises and sets at
+  a location).
+- Cardio machines are logged with what their display shows, with or without
+  sets: a stepper's time, steps and floors, a treadmill's distance, speed and
+  incline, a rowing machine's metres and stroke rate, and for all three calories
+  and average heart rate. Every value is optional; the fields of each machine
+  are in `src/exercises.js` (`MACHINE_FIELDS`). Photos (of the display, for example) can be added to them: the
   page shrinks each to at most 2000 px JPEG without the camera's metadata and
   sends it once the workout is saved. Up to 12 photos a workout; they stay
   when the workout is edited and are deleted with it.
-- When building a session, filter the exercise lists by name, machine and
-  body part; "Add exercise" then picks the first match.
+- "Add exercise" opens a search: type an exercise, a machine or equipment, or a
+  muscle group ("curl", "stepper", "triceps"); Enter adds the first match.
 - Log running intervals with distance in kilometres and moving/rest time in
   seconds. Session totals and average moving pace are calculated automatically.
 - Programs: save a session you repeat (strength exercises with their sets, or
@@ -111,8 +116,9 @@ The diagram (`public/body-map.js`) draws one shape per muscle group of
   each exercise.
 - `GET/POST /api/workouts`, `GET/PUT/DELETE /api/workouts/:id` list and manage
   that user's strength and running sessions. A new workout may name the
-  `programId` it was adjusted from. A cardio machine exercise takes optional
-  `durationSeconds`, `distanceKm` and `calories`, and may have no sets.
+  `programId` it was adjusted from. A cardio machine exercise may have no sets
+  and takes `metrics`, an object of that machine's fields (for a stepper
+  `{ "minutes": 30, "steps": 2400, "floors": 60 }`); another key is refused.
 - `POST /api/workouts/:id/photos?exerciseId=:exercise` adds a JPEG photo
   (`Content-Type: image/jpeg`, 4 MB at most); `GET /api/photos/:id` serves it
   to its owner only, and `DELETE /api/photos/:id` removes it.
